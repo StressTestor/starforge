@@ -55,23 +55,14 @@ for wheel in "$RESOURCES"/wheels/*.whl; do
   unzip -q "$wheel" -d "$RESOURCES/pysite"
 done
 
-rm -rf "$RESOURCES/engine"
-mkdir -p "$RESOURCES/engine"
-rsync -a --delete --exclude '__pycache__' "$ROOT/starforge" "$RESOURCES/engine/"
-rsync -a --delete --exclude '__pycache__' "$ROOT/tests" "$RESOURCES/engine/"
-rsync -a --delete --exclude '__pycache__' "$ROOT/tools" "$RESOURCES/engine/"
-rsync -a --delete "$ROOT/.github" "$RESOURCES/engine/" 2>/dev/null || true
-cp "$ROOT/README.md" "$ROOT/ARCHITECTURE.md" "$ROOT/pyproject.toml" "$RESOURCES/engine/"
-
 cat > "$RESOURCES/BUILDINFO" <<INFO
 python_apple_support=$PYTHON_TAG
 wheel_platform=$WHEEL_PLATFORM
 numpy=2.4.2
 pillow=12.1.0
-starforge_commit=$(git -C "$ROOT" rev-parse origin/main)
 INFO
 
-PYTHONPATH="$RESOURCES/engine:$RESOURCES/pysite" \
+PYTHONPATH="$ROOT:$RESOURCES/pysite" \
 PYTHONDONTWRITEBYTECODE=1 \
 "$RESOURCES/bin/python3" - <<'PY'
 import platform
