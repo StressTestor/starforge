@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "StarforgeCore", targets: ["StarforgeCore"]),
+        .library(name: "StarforgeMetal", type: .dynamic, targets: ["StarforgeMetal"]),
         .library(name: "StarforgeEngine", targets: ["StarforgeEngine"]),
         .library(name: "StarforgePersistence", targets: ["StarforgePersistence"]),
         .executable(name: "StarforgeLab", targets: ["StarforgeLab"]),
@@ -18,6 +19,11 @@ let package = Package(
         .target(
             name: "StarforgeCore",
             path: "StarforgeLab/Packages/StarforgeCore/Sources"
+        ),
+        .target(
+            name: "StarforgeMetal",
+            dependencies: ["StarforgeCore"],
+            path: "StarforgeLab/Packages/StarforgeMetal/Sources"
         ),
         .target(
             name: "StarforgeEngine",
@@ -31,18 +37,23 @@ let package = Package(
         ),
         .executableTarget(
             name: "StarforgeLab",
-            dependencies: ["StarforgeCore", "StarforgeEngine", "StarforgePersistence"],
+            dependencies: ["StarforgeCore", "StarforgeEngine", "StarforgePersistence", "StarforgeMetal"],
             path: "StarforgeLab/App/Sources"
         ),
         .executableTarget(
             name: "StarforgeLabChecks",
-            dependencies: ["StarforgeCore", "StarforgeEngine"],
+            dependencies: ["StarforgeCore", "StarforgeEngine", "StarforgePersistence", "StarforgeMetal"],
             path: "StarforgeLab/Checks/Sources"
         ),
         .executableTarget(
             name: "StarforgeLabParity",
             dependencies: ["StarforgeCore", "StarforgeEngine"],
             path: "StarforgeLab/Parity/Sources"
+        ),
+        .testTarget(
+            name: "StudioTests",
+            dependencies: ["StarforgeLab", "StarforgeCore", "StarforgePersistence"],
+            path: "StarforgeLab/Tests"
         )
     ],
     swiftLanguageModes: [.v6]

@@ -37,6 +37,10 @@ public enum EngineLocator {
 
         var environment = baseEnvironment()
         environment["PYTHONPATH"] = devRoot.path
+        let lib = bundle.executableURL?.deletingLastPathComponent().appendingPathComponent("libStarforgeMetal.dylib")
+        if let lib, FileManager.default.fileExists(atPath: lib.path) {
+            environment["STARFORGE_METAL_LIBRARY"] = lib.path
+        }
         return EngineLocations(
             executableURL: URL(fileURLWithPath: "/usr/bin/env"),
             leadingArguments: ["python3"],
@@ -45,11 +49,19 @@ public enum EngineLocator {
         )
     }
 
+    public static var hasFFmpeg: Bool {
+        let path = baseEnvironment()["PATH"] ?? ""
+        return path.split(separator: ":").contains { folder in
+            FileManager.default.isExecutableFile(atPath: String(folder) + "/ffmpeg")
+        }
+    }
+
     private static func baseEnvironment() -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["PYTHONHASHSEED"] = "0"
-        environment["PATH"] = environment["PATH"] ?? "/usr/bin:/bin:/opt/homebrew/bin"
+        environment["PYTHONNOUSERSITE"] = "1"
+        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
         return environment
     }
 
@@ -69,6 +81,7 @@ public enum EngineLocator {
         var environment = baseEnvironment()
         environment["PYTHONPATH"] = pythonPath([engine, pysite])
         environment["PYTHONHOME"] = pythonHome.path
+        environment["STARFORGE_METAL_LIBRARY"] = resources.appendingPathComponent("bin/libStarforgeMetal.dylib").path
         return EngineLocations(
             executableURL: python,
             environment: environment,

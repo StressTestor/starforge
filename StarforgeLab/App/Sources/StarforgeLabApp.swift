@@ -1,276 +1,256 @@
-import Observation
 import StarforgeCore
-import StarforgeEngine
-import StarforgePersistence
 import SwiftUI
 
 @main
 struct StarforgeLabApp: App {
-    @State private var store = RenderQueueStore()
+    @State private var studio = Studio()
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        WindowGroup {
-            ContentView(store: store)
-                .frame(minWidth: 980, minHeight: 680)
-        }
-        .commands {
-            CommandGroup(after: .newItem) {
-                Button("Render") {
-                    store.render()
+        Window("Starforge", id: "workspace") {
+            RootView(studio: studio)
+                .frame(minWidth: 955, minHeight: 654)
+                .preferredColorScheme(.dark)
+                .tint(.ember)
+                .task {
+                    delegate.studio = studio
+                    await studio.start()
                 }
-                .keyboardShortcut("r", modifiers: [.command])
-                .disabled(store.isRendering)
-            }
         }
-
-        Settings {
-            SettingsView()
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 1220, height: 802)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Open Recipe…") { studio.openRecipe() }.keyboardShortcut("o")
+                Button("New Seed") { studio.roll() }.keyboardShortcut("r")
+                Button("Save Composition") { studio.saveComposition() }.keyboardShortcut("s")
+                Button("Set Comparison Reference") { studio.pause(); studio.setReference(studio.current); studio.message("Set as reference A") }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                Divider()
+                Button("Explore Seeds…") { studio.show(.search) }.keyboardShortcut("b")
+                    .disabled(studio.progress != nil)
+                Button("Classic Render…") { studio.show(.classic) }.disabled(studio.progress != nil)
+                Divider()
+                Button("Export…") { studio.show(.export) }.keyboardShortcut("e").disabled(studio.progress != nil)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") { studio.undo() }.keyboardShortcut("z").disabled(!studio.edits.canUndo)
+                Button("Redo") { studio.redo() }.keyboardShortcut("z", modifiers: [.shift, .command])
+                    .disabled(!studio.edits.canRedo)
+            }
+            CommandMenu("Canvas") {
+                Button("Canvas") { studio.navigate(to: .canvas) }.keyboardShortcut("1")
+                Button("Compare") { studio.navigate(to: .compare) }.keyboardShortcut("2")
+                Button("Library") { studio.navigate(to: .library) }.keyboardShortcut("3")
+                Divider()
+                Button("Canvas Size…") { studio.show(.size) }.keyboardShortcut("k")
+                Divider()
+                Group {
+                    Button(studio.playback.isPlaying ? "Pause" : "Play") { studio.playPause() }
+                        .keyboardShortcut(.space, modifiers: [])
+                    Button("Previous Frame") { studio.step(-1) }.keyboardShortcut(",", modifiers: [])
+                    Button("Next Frame") { studio.step(1) }.keyboardShortcut(".", modifiers: [])
+                    Button(studio.focused ? "Exit Focus" : "Focus Canvas") { studio.focused.toggle() }
+                        .keyboardShortcut("f", modifiers: [])
+                }
+                .disabled(studio.workspace == .library || studio.panel != nil || studio.loading)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Starforge Shortcuts") { studio.show(.shortcuts) }.keyboardShortcut("/")
+            }
         }
     }
 }
 
 @MainActor
-@Observable
-final class RenderQueueStore {
-    var request = RenderRequest()
-    var isRendering = false
-    var logLines: [String] = []
-    var latestRecord: RenderRecord?
-    var errorMessage: String?
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var studio: Studio?
 
-    private let service = RenderService()
-
-    func render() {
-        guard !isRendering else { return }
-        isRendering = true
-        errorMessage = nil
-        logLines = []
-
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let studio else { return .terminateNow }
+        if studio.progress != nil {
+            let dialog = NSAlert()
+            dialog.messageText = "An export is still running"
+            dialog.informativeText = "Quitting will cancel this export."
+            dialog.addButton(withTitle: "Keep Exporting")
+            dialog.addButton(withTitle: "Cancel Export and Quit")
+            if dialog.runModal() == .alertFirstButtonReturn { return .terminateCancel }
+        }
         Task {
-            do {
-                let root = try OutputLayout.defaultLibraryRoot()
-                let directory = OutputLayout.freshRenderDirectory(in: root)
-                for try await event in await service.run(request, into: directory) {
-                    apply(event)
-                }
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-            isRendering = false
+            await studio.finish()
+            sender.reply(toApplicationShouldTerminate: true)
         }
-    }
-
-    private func apply(_ event: RenderEvent) {
-        switch event {
-        case .started(let pid):
-            logLines.append("started python pid \(pid)")
-        case .log(let line):
-            logLines.append(line)
-        case .manifestReady(let manifest):
-            logLines.append("manifest ready: seed \(manifest.selectedSeed)")
-        case .finished(let record):
-            latestRecord = record
-            logLines.append("finished \(record.outputDirectory)")
-        case .failed(let error):
-            errorMessage = error.localizedDescription
-            logLines.append(error.localizedDescription)
-        }
+        return .terminateLater
     }
 }
 
-struct ContentView: View {
-    @Bindable var store: RenderQueueStore
-    @State private var selection: Section = .create
+private struct RootView: View {
+    @Bindable var studio: Studio
 
     var body: some View {
-        NavigationSplitView {
-            List(Section.allCases, selection: $selection) { section in
-                Label(section.title, systemImage: section.symbol)
+        ZStack(alignment: .topTrailing) {
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    Toolbar(studio: studio)
+                    Hairline()
+                }.collapseForFocus(studio.focused, axis: .vertical)
+                if let failure = studio.loadError {
+                    ContentUnavailableView("Canvas unavailable", systemImage: "exclamationmark.triangle",
+                                           description: Text(failure))
+                    Button("Try again") {
+                        studio.loadError = nil
+                        studio.renderer = nil
+                        Task { await studio.start() }
+                    }.padding()
+                } else if studio.loading {
+                    VStack(spacing: 18) { Brand(); ProgressView().controlSize(.small) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if studio.workspace == .library {
+                    LibraryView(studio: studio)
+                } else {
+                    HStack(spacing: 0) {
+                        CanvasColumn(studio: studio)
+                        HStack(spacing: 0) {
+                            Color.hairline.frame(width: 1)
+                            VStack(spacing: 0) {
+                                Inspector(studio: studio)
+                                if !studio.focused && (studio.progress != nil || studio.completed != nil) {
+                                    Hairline()
+                                    ExportStatus(studio: studio)
+                                }
+                            }.frame(width: 272).background(Color.panel)
+                        }.collapseForFocus(studio.focused, axis: .horizontal)
+                    }
+                }
             }
-            .navigationTitle("Starforge")
-        } detail: {
-            switch selection {
-            case .create:
-                CreateView(store: store)
-            case .history:
-                HistoryPlaceholder(record: store.latestRecord)
+            if (studio.focused || studio.workspace == .library) && (studio.progress != nil || studio.completed != nil) {
+                ExportStatus(studio: studio)
+                    .frame(width: 274).background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .shadow(color: .black.opacity(0.45), radius: 22)
+                    .padding(.trailing, 24).padding(.bottom, 22)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            if studio.focused {
+                IconButton("arrow.down.right.and.arrow.up.left", "Exit focus (Esc)") { studio.focused = false }
+                    .keyboardShortcut(studio.escapeTarget == .exitFocus ? .cancelAction : nil)
+                    .padding(4).background(.black.opacity(0.6), in: Circle()).padding(16)
+            }
+            if let notice = studio.notice {
+                Text(notice).font(.system(size: 13, weight: .medium)).padding(.horizontal, 17).padding(.vertical, 9)
+                    .background(.thickMaterial, in: Capsule()).shadow(color: .black.opacity(0.35), radius: 8)
+                    .padding(.top, 72).frame(maxWidth: .infinity).allowsHitTesting(false)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.ink.ignoresSafeArea())
+        .foregroundStyle(Color.paper)
+        .sheet(item: $studio.panel) { panel in
+            Group {
+                switch panel {
+                case .picks:
+                    if let selection = studio.reviewing { PicksSheet(studio: studio, selection: selection) }
+                case .export: ExportSheet(studio: studio)
+                case .search, .classic: SearchSheet(studio: studio, classic: panel == .classic)
+                case .size: SizeSheet(studio: studio)
+                case .shortcuts: ShortcutsSheet()
+                }
+            }.preferredColorScheme(.dark).tint(.ember)
+        }
+        .alert("Starforge", isPresented: Binding(get: { studio.error != nil }, set: { if !$0 { studio.error = nil } })) {
+            Button("OK") { studio.error = nil }
+        } message: {
+            Text(studio.error ?? "")
+        }
+        .ignoresSafeArea(.container, edges: .top)
     }
 }
 
-enum Section: String, CaseIterable, Identifiable {
-    case create
-    case history
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .create: "Create"
-        case .history: "History"
+private struct Toolbar: View {
+    @Bindable var studio: Studio
+    var body: some View {
+        ZStack {
+            HStack {
+                Brand().padding(.leading, 82)
+                Spacer()
+                if studio.workspace != .library {
+                    HStack(spacing: 2) {
+                        IconButton("arrow.uturn.backward", "Undo (⌘Z)") { studio.undo() }.disabled(!studio.edits.canUndo)
+                        IconButton("arrow.uturn.forward", "Redo (⇧⌘Z)") { studio.redo() }.disabled(!studio.edits.canRedo)
+                        Color.hairline.frame(width: 1, height: 19).padding(.horizontal, 7)
+                        IconButton(studio.isPinned ? "bookmark.fill" : "bookmark",
+                                   studio.isPinned ? "Remove saved composition" : "Save composition (⌘S)",
+                                   highlighted: studio.isPinned) { studio.togglePin() }
+                    }.padding(.trailing, 6)
+                }
+                if studio.workspace == .library {
+                    Button("Open recipe…") { studio.openRecipe() }.buttonStyle(PrimaryStyle())
+                } else {
+                    Button { studio.show(.export) } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                    }.buttonStyle(PrimaryStyle()).disabled(studio.progress != nil || studio.renderer == nil)
+                        .help("Export the current canvas (⌘E)")
+                }
+            }
+            HStack(spacing: 3) {
+                ForEach(Workspace.allCases, id: \.self) { mode in
+                    Button { studio.navigate(to: mode) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: mode.symbol)
+                            Text(mode.rawValue)
+                        }
+                    }.buttonStyle(ToolStyle(selected: mode == studio.workspace))
+                        .keyboardShortcut(mode == .canvas && studio.escapeTarget == .canvas ? .cancelAction : nil)
+                        .accessibilityAddTraits(mode == studio.workspace ? .isSelected : [])
+                }
+            }.padding(3).background(Color.black.opacity(0.30), in: RoundedRectangle(cornerRadius: 10))
         }
-    }
-
-    var symbol: String {
-        switch self {
-        case .create: "sparkles"
-        case .history: "clock"
-        }
+        .padding(.trailing, 18)
+        .frame(height: 62)
+        .background(Color.panel)
+        .disabled(studio.loading)
     }
 }
 
-struct CreateView: View {
-    @Bindable var store: RenderQueueStore
+private struct ExportStatus: View {
+    @Bindable var studio: Studio
 
     var body: some View {
-        HSplitView {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    GroupBox("render") {
-                        VStack(alignment: .leading, spacing: 12) {
-                    TextField("Seed", value: $store.request.seed, format: .number)
-                    Picker("Preset", selection: $store.request.preset) {
-                        ForEach(Preset.allNames, id: \.self) { Text($0).tag($0) }
-                    }
-                    Picker("Subject", selection: $store.request.subject) {
-                        ForEach(Subject.allNames, id: \.self) { Text($0).tag($0) }
-                    }
-                    Picker("Curator", selection: $store.request.curator) {
-                        ForEach(Curator.allNames, id: \.self) { Text($0).tag($0) }
-                    }
-                    LabeledContent("Width") {
-                        Stepper(value: $store.request.width, in: 64...5000, step: 64) {
-                            Text("\(store.request.width)")
-                        }
-                    }
-                    LabeledContent("Height") {
-                        Stepper(value: $store.request.height, in: 64...5000, step: 64) {
-                            Text("\(store.request.height)")
-                        }
-                    }
-                    LabeledContent("Frames") {
-                        Stepper(value: $store.request.frames, in: 2...180) {
-                            Text("\(store.request.frames)")
-                        }
-                    }
-                    LabeledContent("Supersample") {
-                        Stepper(value: $store.request.supersample, in: 1...3) {
-                            Text("\(store.request.supersample)")
-                        }
-                    }
-                        }
+        VStack(alignment: .leading, spacing: 7) {
+            if let work = studio.progress {
+                HStack {
+                    Text(work.name).fontWeight(.medium)
+                    Spacer()
+                    Button("Cancel") { studio.cancelExport() }.disabled(work.cancelling)
                 }
-
-                    GroupBox("exploration") {
-                        VStack(alignment: .leading, spacing: 12) {
-                    Stepper("Seed gallery \(store.request.seedGallery)", value: $store.request.seedGallery, in: 0...64)
-                    Stepper("Batch \(store.request.batch)", value: $store.request.batch, in: 0...128)
-                    Stepper("Top K \(store.request.topK)", value: $store.request.topK, in: 0...32)
-                    Toggle("Cross subject", isOn: $store.request.crossSubject)
-                    Toggle("Studio", isOn: $store.request.studio)
-                    Toggle("Video", isOn: $store.request.video)
-                    Toggle("Scale preview", isOn: $store.request.scalePreview)
-                        }
+                let waiting = work.percent == 0 || work.cancelling
+                ProgressView(value: waiting ? nil : Double(work.percent), total: 100)
+                    .progressViewStyle(.linear)
+                HStack {
+                    Text(work.stage).lineLimit(1)
+                    Spacer()
+                    if !waiting { Text("\(work.percent)%").monospacedDigit() }
+                }.font(.callout).foregroundStyle(Color.ash)
+            } else if let record = studio.completed {
+                let search = !record.manifest.studio.isEmpty
+                HStack {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.ember)
+                    Text(search ? "Search complete" : "Export complete").fontWeight(.medium)
+                    Spacer()
+                    IconButton("xmark", "Dismiss") { studio.completed = nil }
                 }
-
-                if let validation = validationMessage {
-                    Text(validation)
-                        .foregroundStyle(.red)
+                let subject = record.manifest.selectedSubject
+                Text((Subject(rawValue: subject)?.name ?? subject) + " · " + String(record.manifest.selectedSeed))
+                    .font(.callout).foregroundStyle(Color.ash).lineLimit(1).minimumScaleFactor(0.8)
+                HStack {
+                    if search {
+                        Button("Review") { studio.review(record) }
+                    }
+                    Button("Show in Finder") { studio.reveal(record) }
                 }
-
-                Button(store.isRendering ? "Rendering..." : "Render") {
-                    store.render()
-                }
-                .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(store.isRendering || validationMessage != nil)
-                }
-                .padding(16)
-            }
-            .frame(minWidth: 320, idealWidth: 360)
-
-            PreviewPane(store: store)
-                .frame(minWidth: 560)
-        }
-        .navigationTitle("Create")
-    }
-
-    private var validationMessage: String? {
-        do {
-            _ = try store.request.validated()
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-}
-
-struct PreviewPane: View {
-    @Bindable var store: RenderQueueStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if let record = store.latestRecord {
-                Text("seed \(record.manifest.selectedSeed) · \(record.manifest.selectedSubject) · \(record.manifest.selectedPreset)")
-                    .font(.headline)
-                AsyncImage(url: URL(fileURLWithPath: record.outputDirectory).appendingPathComponent("starforge_poster.png")) { image in
-                    image
-                        .resizable()
-                        .scaledToFit()
-                } placeholder: {
-                    ProgressView()
-                }
-            } else if store.isRendering {
-                ProgressView("rendering with starforge.cli")
-                    .controlSize(.large)
-            } else {
-                ContentUnavailableView("No render yet", systemImage: "sparkles", description: Text("Choose parameters and run the Python engine."))
-            }
-
-            if let error = store.errorMessage {
-                Text(error)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-            }
-
-            ScrollView {
-                Text(store.logLines.joined(separator: "\n"))
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            .frame(height: 150)
-        }
-        .padding(20)
-    }
-}
-
-struct HistoryPlaceholder: View {
-    let record: RenderRecord?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("History")
-                .font(.title)
-            if let record {
-                Text(record.outputDirectory)
-                    .textSelection(.enabled)
-            } else {
-                Text("Finished renders will appear here once persistence is wired into the queue.")
-                    .foregroundStyle(.secondary)
             }
         }
-        .padding(20)
-    }
-}
-
-struct SettingsView: View {
-    var body: some View {
-        Form {
-            Text("Starforge Lab runs the Python renderer offline as a subprocess.")
-                .foregroundStyle(.secondary)
-        }
-        .padding(20)
-        .frame(width: 420)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 15)
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Preset: String, CaseIterable, Sendable {
+public enum Preset: String, CaseIterable, Codable, Sendable {
     case eventHorizon = "event-horizon"
     case neonCollapse = "neon-collapse"
     case coldSingularity = "cold-singularity"
@@ -10,7 +10,7 @@ public enum Preset: String, CaseIterable, Sendable {
     public static let allNames = allCases.map(\.rawValue)
 }
 
-public enum Subject: String, CaseIterable, Sendable {
+public enum Subject: String, CaseIterable, Codable, Sendable {
     case blackHole = "black-hole"
     case lensedGalaxy = "lensed-galaxy"
     case neutronStar = "neutron-star"
@@ -19,7 +19,7 @@ public enum Subject: String, CaseIterable, Sendable {
     public static let allNames = allCases.map(\.rawValue)
 }
 
-public enum Curator: String, CaseIterable, Sendable {
+public enum Curator: String, CaseIterable, Codable, Sendable {
     case heuristic
     case studio
 
@@ -42,6 +42,10 @@ public struct RenderRequest: Codable, Sendable, Hashable {
     public var video: Bool
     public var scalePreview: Bool
     public var curator: String
+    public var art: ArtDirection?
+    public var fps: Int?
+    public var format: ExportKind?
+    public var clean: Bool?
 
     public init(
         width: Int = 1600,
@@ -77,14 +81,36 @@ public struct RenderRequest: Codable, Sendable, Hashable {
         self.curator = curator
     }
 
+    public var previewSize: FrameSize {
+        let canvas = FrameSize(width, height)
+        guard scalePreview && canvas.isValid else { return canvas }
+        let longEdge = art?.look == "cinema" ? 960.0 : 900.0
+        let scale = min(1, max(longEdge / Double(max(width, height)), 64 / Double(min(width, height))))
+        return FrameSize(Int((Double(width) * scale).rounded(.toNearestOrEven)),
+                         Int((Double(height) * scale).rounded(.toNearestOrEven)))
+    }
+
     public func validated() throws -> RenderRequest {
         try Self.require((64...5000).contains(width), "width must be 64...5000")
         try Self.require((64...5000).contains(height), "height must be 64...5000")
-        try Self.require((2...180).contains(frames), "frames must be 2...180")
+        let maxFrames = art?.look == "cinema" ? 360 : 180
+        try Self.require((2...maxFrames).contains(frames), "Use 2 to \(maxFrames) frames or a lower frame rate.")
         try Self.require((1...3).contains(supersample), "supersample must be 1...3")
-        try Self.require(seedGallery >= 0, "seed gallery count cannot be negative")
-        try Self.require(batch >= 0, "batch count cannot be negative")
-        try Self.require(topK >= 0, "top-k cannot be negative")
+        try Self.require(max(width, height) * supersample <= 5000, "Reduce the supersample factor or canvas size.")
+        try Self.require((0...9_007_199_254_740_991).contains(seed), "Seed is out of range.")
+        try Self.require((1...60).contains(fps ?? 24), "Choose a frame rate from 1 to 60.")
+        try Self.require(art?.isValid != false, "Camera or light settings are out of range.")
+        let kind = format ?? (video ? .video : .gif)
+        if kind == .gif || kind == .video {
+            try Self.require((fps ?? 24) <= 50, "Use at most 50 fps for GIFs.")
+            let preview = previewSize
+            try Self.require(preview.width * preview.height * frames <= 240_000_000,
+                             "Reduce the GIF size or export an MP4.")
+        }
+        try Self.require((0...128).contains(seedGallery), "Use up to 128 seeds.")
+        try Self.require((0...512).contains(batch), "Use up to 512 candidates.")
+        try Self.require((0...batch).contains(topK), "Top K must fit in the batch.")
+        try Self.require(batch > 0 || !(crossSubject || studio), "Choose a batch size to explore the Studio.")
         try Self.require(Preset.allNames.contains(preset), "unknown preset: \(preset)")
         try Self.require(Subject.allNames.contains(subject), "unknown subject: \(subject)")
         try Self.require(Curator.allNames.contains(curator), "unknown curator: \(curator)")

@@ -1,133 +1,132 @@
 import Foundation
 import StarforgeCore
+import os
 
 public actor RenderService {
     public init() {}
+
+    /// The app awaits the child exiting, even on cancellation. Python owns the private
+    /// staging directory. No service code removes the destination or a user's files.
+    public func render(_ request: RenderRequest, into directory: URL,
+                       onEvent: @escaping @Sendable (RenderEvent) -> Void) async throws -> RenderRecord {
+        _ = try request.validated()
+        let job = RenderProcess()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(with: Result {
+                        try job.execute(request, into: directory, onEvent: onEvent)
+                    })
+                }
+            }
+        } onCancel: {
+            job.cancel()
+        }
+    }
 
     public func run(_ request: RenderRequest, into directory: URL) -> AsyncThrowingStream<RenderEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    try await execute(request, into: directory, continuation: continuation)
+                    _ = try await render(request, into: directory) { event in continuation.yield(event) }
                     continuation.finish()
-                } catch let error as EngineError {
-                    continuation.yield(.failed(error))
-                    continuation.finish(throwing: error)
                 } catch {
-                    continuation.yield(.failed(.manifestDecode(error.localizedDescription)))
+                    if let error = error as? EngineError { continuation.yield(.failed(error)) }
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
 
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
+private final class RenderProcess: Sendable {
+    private let process = Process()
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
+
+    func cancel() {
+        cancelled.withLock { flag in
+            flag = true
+            if process.isRunning { process.terminate() }
         }
     }
 
-    private func execute(
-        _ request: RenderRequest,
-        into directory: URL,
-        continuation: AsyncThrowingStream<RenderEvent, Error>.Continuation
-    ) async throws {
-        _ = try request.validated()
-        if Task.isCancelled {
-            throw EngineError.cancelled
+    func execute(_ request: RenderRequest, into directory: URL,
+                 onEvent: @Sendable (RenderEvent) -> Void) throws -> RenderRecord {
+        let files = FileManager.default
+        if (try? files.destinationOfSymbolicLink(atPath: directory.path)) != nil ||
+            (files.fileExists(atPath: directory.path) &&
+             (try? files.contentsOfDirectory(atPath: directory.path).isEmpty) != true) {
+            throw EngineError.validation("Choose a new or empty output folder. The existing files are safe.")
         }
-
-        try prepareOutputDirectory(directory)
         let locations = try EngineLocator.locate()
-        let arguments = try ArgumentBuilder.arguments(for: request, outputDirectory: directory)
-        let result = try ProcessRunner.run(
-            executableURL: locations.executableURL,
-            arguments: locations.leadingArguments + arguments,
-            environment: locations.environment,
-            currentDirectory: locations.engineRoot
-        ) { pid in
-            continuation.yield(.started(pid: pid))
+        process.executableURL = locations.executableURL
+        process.arguments = locations.leadingArguments + (try ArgumentBuilder.arguments(for: request, outputDirectory: directory))
+        process.environment = locations.environment
+        process.currentDirectoryURL = locations.engineRoot
+        // Merge and drain continuously. Waiting for exit first deadlocks on a full pipe.
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try cancelled.withLock { flag in
+            guard !flag else { throw EngineError.cancelled }
+            try process.run()
+        }
+        onEvent(.started(pid: process.processIdentifier))
+        var pending = Data()
+        var tail = [String]()
+        func emit(_ line: String) {
+            let parts = line.split(separator: " ", maxSplits: 2)
+            if parts.count == 3, parts[0] == "progress", let percent = Int(parts[1]), (0...100).contains(percent) {
+                onEvent(.progress(percent: percent, message: String(parts[2])))
+            } else {
+                tail.append(String(line.suffix(1024)))
+                if tail.count > 8 { tail.removeFirst() }
+                onEvent(.log(line))
+            }
+        }
+        while true {
+            let chunk = pipe.fileHandleForReading.availableData
+            if chunk.isEmpty { break }
+            pending.append(chunk)
+            while let index = pending.firstIndex(of: 10) {
+                emit(String(decoding: pending[..<index], as: UTF8.self))
+                pending.removeSubrange(...index)
+            }
+            if pending.count > 8192 { pending = pending.suffix(8192) }
+        }
+        if !pending.isEmpty { emit(String(decoding: pending, as: UTF8.self)) }
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0 else {
+            if cancelled.withLock({ $0 }) { throw EngineError.cancelled }
+            let message = tail.last?.components(separatedBy: "error: ").last ?? "The export process stopped."
+            throw EngineError.nonzeroExit(code: process.terminationStatus, stderrTail: message)
         }
 
-        for line in result.stdoutLines + result.stderrLines {
-            continuation.yield(.log(line))
-        }
-
-        if Task.isCancelled {
-            try? FileManager.default.removeItem(at: directory)
-            throw EngineError.cancelled
-        }
-
-        guard result.exitCode == 0 else {
-            throw EngineError.nonzeroExit(code: result.exitCode, stderrTail: result.stderrLines.suffix(8).joined(separator: "\n"))
-        }
-
+        // If cancellation arrived after the atomic rename, the completed export wins.
         let manifestURL = directory.appendingPathComponent("manifest.json")
-        guard FileManager.default.fileExists(atPath: manifestURL.path) else {
-            throw EngineError.manifestMissing
-        }
-
+        guard files.fileExists(atPath: manifestURL.path) else { throw EngineError.manifestMissing }
         let manifest: Manifest
         do {
             manifest = try Manifest.decode(from: Data(contentsOf: manifestURL))
         } catch {
-            throw EngineError.manifestDecode(error.localizedDescription)
+            throw EngineError.manifestDecode(String(describing: error))
         }
-        continuation.yield(.manifestReady(manifest))
-
+        guard manifest.assets.contains("starforge_poster.png") else {
+            throw EngineError.assetMissing("starforge_poster.png")
+        }
         for asset in manifest.assets {
-            let assetURL = directory.appendingPathComponent(asset)
-            if !FileManager.default.fileExists(atPath: assetURL.path) {
+            let url = directory.appendingPathComponent(asset)
+            guard !asset.isEmpty, asset == url.lastPathComponent,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  (try? files.destinationOfSymbolicLink(atPath: url.path)) == nil else {
                 throw EngineError.assetMissing(asset)
             }
         }
-
+        onEvent(.manifestReady(manifest))
         let record = RenderRecord(request: request, manifest: manifest, outputDirectory: directory.path)
-        continuation.yield(.finished(record))
-    }
-
-    private func prepareOutputDirectory(_ directory: URL) throws {
-        let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: directory.path) {
-            try fileManager.removeItem(at: directory)
-        }
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-    }
-}
-
-public struct ProcessResult: Sendable, Equatable {
-    public let exitCode: Int32
-    public let stdoutLines: [String]
-    public let stderrLines: [String]
-}
-
-enum ProcessRunner {
-    static func run(
-        executableURL: URL,
-        arguments: [String],
-        environment: [String: String],
-        currentDirectory: URL,
-        onStart: (Int32) -> Void
-    ) throws -> ProcessResult {
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = arguments
-        process.environment = environment
-        process.currentDirectoryURL = currentDirectory
-
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-
-        try process.run()
-        onStart(process.processIdentifier)
-        process.waitUntilExit()
-
-        let stdoutText = String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderrText = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return ProcessResult(
-            exitCode: process.terminationStatus,
-            stdoutLines: stdoutText.split(whereSeparator: \.isNewline).map(String.init),
-            stderrLines: stderrText.split(whereSeparator: \.isNewline).map(String.init)
-        )
+        onEvent(.finished(record))
+        return record
     }
 }

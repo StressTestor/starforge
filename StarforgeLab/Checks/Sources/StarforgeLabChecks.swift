@@ -4,7 +4,18 @@ import StarforgeEngine
 
 @main
 struct StarforgeLabChecks {
-    static func main() throws {
+    static func main() async throws {
+        if CommandLine.arguments.contains("--benchmark") {
+            try await CanvasChecks.benchmark()
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pace" {
+            let dimensions = CommandLine.arguments.dropFirst(2).compactMap(Int.init)
+            guard dimensions.count == 2, dimensions.allSatisfy({ (64...5120).contains($0) })
+            else { throw CheckFailure("Usage: StarforgeLabChecks --pace WIDTH HEIGHT") }
+            try CanvasChecks.pace(width: dimensions[0], height: dimensions[1])
+            return
+        }
         try testCommittedFixturesDecode()
         try testPlainRenderManifestDecodesAndRoundTripsNullSeedScore()
         try testEverythingOnManifestDecodesDynamicReasonKeysAndStudioRows()
@@ -12,6 +23,7 @@ struct StarforgeLabChecks {
         try testRenderRequestValidatesPythonBoundsBeforeProcessLaunch()
         try testBuildsArgvForRealStarforgeCliWithoutShellQuoting()
         try testRejectsDoomedRequestsBeforeProcessLaunch()
+        try await CanvasChecks.run()
         print("StarforgeLabChecks passed")
     }
 
@@ -236,7 +248,7 @@ struct StarforgeLabChecks {
     }
 }
 
-private struct CheckFailure: Error, CustomStringConvertible {
+struct CheckFailure: Error, CustomStringConvertible {
     let description: String
 
     init(_ description: String) {

@@ -3,6 +3,7 @@ import Foundation
 public struct Manifest: Codable, Sendable, Hashable {
     public let project: String
     public let version: String
+    public let recipeVersion: Int?
     public let subject: String
     public let selectedSubject: String
     public let crossSubject: Bool
@@ -28,11 +29,43 @@ public struct Manifest: Codable, Sendable, Hashable {
     public let generatedAt: String
     public let python: String
     public let dependencies: Dependencies
+    public let fps: Int?
+    public let scalePreview: Bool?
+    public let clean: Bool?
+    public let seedGallery: Int?
+    public let art: ArtDirection?
+    public let format: ExportKind?
 
     public static func decode(from data: Data) throws -> Manifest {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(Manifest.self, from: data)
+        let manifest = try decoder.decode(Manifest.self, from: data)
+        let genome = manifest.selectedGenome
+        guard manifest.project == "starforge-lab", manifest.recipeVersion == nil || manifest.recipeVersion == 1,
+              manifest.recipeVersion == nil || manifest.matchesRanking,
+              genome.seed == manifest.selectedSeed, genome.preset == manifest.selectedPreset,
+              genome.subject == manifest.selectedSubject,
+              manifest.art?.isValid != false,
+              genome.isComplete(cinema: manifest.art?.look == "cinema"),
+              manifest.collection.allSatisfy({ $0.genome.isComplete(cinema: manifest.art?.look == "cinema") })
+        else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Inconsistent Starforge recipe."))
+        }
+        return manifest
+    }
+
+    // Original v7 manifests used different orders for the raw collection and
+    // Studio. Only the versioned recipe format promises the same selected pick.
+    private var matchesRanking: Bool {
+        guard (0...512).contains(batch), (0...batch).contains(topK),
+              collection.count == topK, studio.isEmpty || studio.count == batch else { return false }
+        if let first = collection.first {
+            guard first.seed == selectedSeed, first.preset == selectedPreset,
+                  first.genome.subject == selectedSubject else { return false }
+        }
+        return zip(collection, studio).allSatisfy { entry, row in
+            entry.seed == row.seed && entry.preset == row.preset && entry.genome.subject == row.subject
+        }
     }
 
     public static func encode(_ manifest: Manifest) throws -> Data {
@@ -49,24 +82,35 @@ public struct Genome: Codable, Sendable, Hashable {
     public let subject: String
     public let centerX: Double
     public let centerY: Double
-    public let diskTilt: Double
-    public let diskBandCount: Int
-    public let diskThickness: Double
-    public let diskRadius: Double
-    public let diskGap: Double
-    public let diskTurbulence: Double
-    public let jetAngle: Double
-    public let jetWidth: Double
-    public let jetLength: Double
-    public let jetAsymmetry: Double
-    public let horizonRadius: Double
-    public let photonRadius: Double
-    public let photonTightness: Double
-    public let lensingStrength: Double
-    public let colorTemperature: Double
-    public let beamingStrength: Double
-    public let rotationDirection: Int
-    public let backgroundTwist: Double
+    public let diskTilt: Double?
+    public let diskBandCount: Int?
+    public let diskThickness: Double?
+    public let diskRadius: Double?
+    public let diskGap: Double?
+    public let diskTurbulence: Double?
+    public let jetAngle: Double?
+    public let jetWidth: Double?
+    public let jetLength: Double?
+    public let jetAsymmetry: Double?
+    public let horizonRadius: Double?
+    public let photonRadius: Double?
+    public let photonTightness: Double?
+    public let lensingStrength: Double?
+    public let colorTemperature: Double?
+    public let beamingStrength: Double?
+    public let rotationDirection: Int?
+    public let backgroundTwist: Double?
+    public let rotation: Double?
+    public let scale: Double?
+    public let fieldSeed: Double?
+
+    fileprivate func isComplete(cinema: Bool) -> Bool {
+        if cinema { return rotation != nil && scale != nil && fieldSeed != nil }
+        let parameters = [diskTilt, diskThickness, diskRadius, diskGap, diskTurbulence, jetAngle, jetWidth,
+                          jetLength, jetAsymmetry, horizonRadius, photonRadius, photonTightness,
+                          lensingStrength, colorTemperature, beamingStrength, backgroundTwist]
+        return diskBandCount != nil && rotationDirection != nil && !parameters.contains(nil)
+    }
 }
 
 public struct SeedCandidate: Codable, Sendable, Hashable {

@@ -32,8 +32,23 @@ public enum ArgumentBuilder {
         if request.studio {
             arguments.append("--studio")
         }
-        if request.video {
-            arguments.append("--video")
+        arguments.append("--progress")
+        if let fps = request.fps { arguments += ["--fps", "\(fps)"] }
+        if request.clean == true { arguments.append("--clean") }
+        if let art = request.art {
+            // Tiny negative adjustments can be formatted as -1e-05. Bind them to the
+            // flag so the CLI cannot mistake the leading minus for another option.
+            arguments += [
+                "--look", art.look, "--exposure=\(art.exposure)", "--glow=\(art.glow)",
+                "--zoom=\(art.zoom)", "--angle=\(art.angle)", "--phase=\(art.phase)",
+                "--pan-x=\(art.panX)", "--pan-y=\(art.panY)"
+            ]
+        }
+        switch request.format ?? (request.video ? .video : .gif) {
+        case .still: arguments.append("--still")
+        case .movie: arguments.append("--movie")
+        case .video: arguments.append("--video")
+        case .gif: break
         }
         if request.scalePreview {
             arguments.append("--scale-preview")
