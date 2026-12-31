@@ -4,200 +4,238 @@ import argparse
 import json
 import platform
 import shutil
+import signal
+import tempfile
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageOps
 
 from starforge import __version__
-from starforge.collection import CollectionEntry, CollectionResult, build_collection
-from starforge.config import RenderConfig
+from starforge.collection import CollectionEntry, build_collection
+from starforge.config import ArtDirection, RenderConfig
 from starforge.curation import get_curator
-from starforge.gallery import SeedGalleryResult, build_seed_gallery, write_lab_page
-from starforge.genome import SUBJECT_NAMES, Genome
+from starforge.gallery import build_seed_gallery, fit_font, rerun_command, write_lab_page
+from starforge.genome import SUBJECT_NAMES
 from starforge.presets import PRESET_NAMES
-from starforge.renderer import StarforgeRenderer
-from starforge.selection import rank as rank_candidates
+from starforge.recipes import pin_settings, read_recipe
+from starforge.renderer import renderer_for
+from starforge.selection import Ranked
 from starforge.studio import StudioCandidate, build_studio_page
-from starforge.video import export_videos
+from starforge.video import export_videos, stream_movie, write_gif
 
 
-BASE_ASSETS = ["starforge_poster.png", "starforge.gif", "starforge_contact_sheet.png"]
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate the Starforge black-hole poster and animation.")
-    parser.add_argument("--output", type=Path, required=True, help="Directory for generated assets.")
-    parser.add_argument("--width", type=int, default=1600, help="Poster width in pixels.")
-    parser.add_argument("--height", type=int, default=2200, help="Poster height in pixels.")
-    parser.add_argument("--frames", type=int, default=42, help="Animation frame count.")
-    parser.add_argument("--seed", type=int, default=260613, help="Deterministic render seed.")
-    parser.add_argument("--preset", choices=PRESET_NAMES, default="neon-collapse", help="Named visual preset.")
-    parser.add_argument("--subject", choices=SUBJECT_NAMES, default="black-hole", help=f"Rendered subject (one of: {', '.join(SUBJECT_NAMES)}).")
-    parser.add_argument(
-        "--cross-subject",
-        action="store_true",
-        help="With --batch, sweep across every subject too and rank a mixed collection.",
-    )
-    parser.add_argument(
-        "--studio",
-        action="store_true",
-        help="With --batch, write studio.html: an offline compare grid with a Pareto frontier and per-subject de-biased ranking.",
-    )
-    parser.add_argument("--seed-gallery", type=int, default=0, help="Render this many candidate seeds and select the best.")
-    parser.add_argument("--batch", type=int, default=0, help="Sweep this many seeds across all presets for a ranked collection.")
-    parser.add_argument("--top-k", type=int, default=0, help="Keep this many ranked collection entries.")
-    parser.add_argument("--curator", default="heuristic", help="Curator that ranks candidates (default: heuristic).")
-    parser.add_argument("--supersample", type=int, default=1, help="Poster supersampling factor, 1-3.")
-    parser.add_argument("--video", action="store_true", help="Export MP4 and WebM loops with ffmpeg when available.")
-    parser.add_argument(
-        "--scale-preview",
-        action="store_true",
-        help="Render GIF and contact sheet at preview scale while keeping the poster full size.",
-    )
+def _run(argv: list[str] | None) -> int:
+    parser = argparse.ArgumentParser(description="Render a Starforge composition into a fresh directory.")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--recipe", type=Path, help="Start with an exported manifest or Studio pins.")
+    parser.add_argument("--pick", type=int, help="Use this 1-based Studio rank or pin from --recipe.")
+    parser.add_argument("--width", type=int, default=1600)
+    parser.add_argument("--height", type=int, default=2200)
+    parser.add_argument("--frames", type=int, default=42)
+    parser.add_argument("--fps", type=int, default=24)
+    parser.add_argument("--seed", type=int, default=260613)
+    parser.add_argument("--preset", choices=PRESET_NAMES, default="neon-collapse")
+    parser.add_argument("--subject", choices=SUBJECT_NAMES, default="black-hole")
+    parser.add_argument("--curator", choices=("heuristic", "studio"), default="heuristic")
+    parser.add_argument("--supersample", type=int, default=1)
+    parser.add_argument("--seed-gallery", type=int, default=0)
+    parser.add_argument("--batch", type=int, default=0)
+    parser.add_argument("--top-k", type=int, default=0)
+    parser.add_argument("--cross-subject", action="store_true")
+    parser.add_argument("--studio", action="store_true", help="Rank the full sweep by within-subject quality.")
+    parser.add_argument("--scale-preview", action="store_true",
+                        help="Fit loops to 960 px in Cinema or 900 px in Classic. Preserve the full poster.")
+    parser.add_argument("--clean", action="store_true", help="Leave typography off the artwork.")
+    parser.add_argument("--progress", action="store_true", help="Print machine-readable render stages.")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--gif", action="store_const", dest="format", const="gif", help="Poster and GIF (default).")
+    formats.add_argument("--video", action="store_const", dest="format", const="video",
+                         help="Also write MP4 and WebM when FFmpeg is available.")
+    formats.add_argument("--still", action="store_const", dest="format", const="still",
+                         help="Render just the poster and its recipe.")
+    formats.add_argument("--movie", action="store_const", dest="format", const="movie",
+                         help="Poster and MP4 only. Requires FFmpeg.")
+    parser.set_defaults(format="gif")
+    parser.add_argument("--look", choices=("classic", "cinema"), default="classic")
+    for key in ART_FIELDS:
+        parser.add_argument("--" + key.replace("_", "-"), type=float, default=getattr(ArtDirection(), key))
     args = parser.parse_args(argv)
 
-    output = args.output
-    output.mkdir(parents=True, exist_ok=True)
-
-    curator = get_curator(args.curator)
-
-    seed_gallery: SeedGalleryResult | None = None
-    selected_seed = args.seed
-    selected_preset = args.preset
-    selected_subject = args.subject
-    if args.seed_gallery:
-        gallery_config = RenderConfig(width=320, height=440, seed=args.seed, frames=min(args.frames, 8), preset=args.preset, subject=args.subject)
-        seed_gallery = build_seed_gallery(gallery_config, count=args.seed_gallery, thumb_width=220, curator=curator)
-        selected_seed = seed_gallery.selected_seed
-        seed_gallery.image.save(output / "seed_gallery.png", optimize=True)
-
-    collection: CollectionResult | None = None
-    top_k = args.top_k or min(9, args.batch or 0)
-    if args.batch:
-        collection_config = RenderConfig(width=320, height=440, seed=args.seed, frames=min(args.frames, 8), preset=args.preset, subject=args.subject)
-        subjects = list(SUBJECT_NAMES) if args.cross_subject else None
-        collection = build_collection(
-            collection_config, batch_count=args.batch, top_k=top_k, thumb_width=220, curator=curator, subjects=subjects
-        )
-        collection.image.save(output / "collection_gallery.png", optimize=True)
-        winner = collection.entries[0]
-        selected_seed = winner.seed
-        selected_preset = winner.preset
-        selected_subject = winner.genome.subject
-
-    studio_ranking: list[dict[str, object]] = []
-    if args.studio and collection is not None:
-        studio_ranking = write_studio_page(output, collection.all_entries, cross_subject=args.cross_subject)
-
-    poster_config = RenderConfig(
-        width=args.width,
-        height=args.height,
-        seed=selected_seed,
-        frames=args.frames,
-        preset=selected_preset,
-        subject=selected_subject,
-        supersample=args.supersample,
-    )
-    poster = StarforgeRenderer(poster_config).render_poster()
-    poster_path = output / "starforge_poster.png"
-    poster.save(poster_path, optimize=True)
-
-    anim_width, anim_height = preview_dimensions(args.width, args.height, args.scale_preview)
-    animation_config = RenderConfig(width=anim_width, height=anim_height, seed=selected_seed, frames=args.frames, preset=selected_preset, subject=selected_subject)
-    frames = StarforgeRenderer(animation_config).render_animation_frames()
-
-    gif_path = output / "starforge.gif"
-    frames[0].save(
-        gif_path,
-        save_all=True,
-        append_images=frames[1:],
-        duration=70,
-        loop=0,
-        optimize=True,
-    )
-
-    contact_path = output / "starforge_contact_sheet.png"
-    contact = make_contact_sheet(frames, seed=selected_seed, preset=selected_preset)
-    contact.save(contact_path, optimize=True)
-
-    video_status = {"mp4": "not requested", "webm": "not requested"}
-    if args.video:
-        video_status = export_videos(frames, output, fps=24)
-
-    assets = list(BASE_ASSETS)
-    if seed_gallery is not None:
-        assets.append("seed_gallery.png")
-    if collection is not None:
-        assets.append("collection_gallery.png")
-    if studio_ranking:
-        assets.append("studio.html")
-    if video_status.get("mp4") == "written":
-        assets.append("starforge.mp4")
-    if video_status.get("webm") == "written":
-        assets.append("starforge.webm")
-    assets.append("index.html")
-
-    seed_candidates = (
-        [candidate.to_manifest() for candidate in seed_gallery.candidates]
-        if seed_gallery is not None
-        else [{"seed": selected_seed, "score": None}]
-    )
-    manifest = {
-        "project": "starforge-lab",
-        "version": __version__,
-        "subject": args.subject,
-        "selected_subject": selected_subject,
-        "cross_subject": args.cross_subject,
-        "seed": args.seed,
-        "selected_seed": selected_seed,
-        "preset": args.preset,
-        "selected_preset": selected_preset,
-        "selected_genome": Genome.from_seed(selected_seed, selected_preset, selected_subject).to_manifest(),
-        "width": args.width,
-        "height": args.height,
-        "frames": args.frames,
-        "supersample": args.supersample,
-        "preview_width": anim_width,
-        "preview_height": anim_height,
-        "seed_candidates": seed_candidates,
-        "collection": [entry.to_manifest() for entry in collection.entries] if collection is not None else [],
-        "studio": studio_ranking,
-        "batch": args.batch,
-        "top_k": top_k,
-        "curator": args.curator,
-        "video": video_status,
-        "assets": assets,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "python": platform.python_version(),
-        "dependencies": {
-            "numpy": np.__version__,
-            "pillow": Image.__version__,
-            "ffmpeg": shutil.which("ffmpeg") or "not found",
-        },
-    }
-
-    write_lab_page(output, manifest)
-    manifest_path = output / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-
-    copy_project_files(output)
-    print(f"wrote Starforge release to {output}")
+    try:
+        if args.recipe:
+            parser.set_defaults(**read_recipe(args.recipe, args.pick))
+            args = parser.parse_args(argv)
+        elif args.pick is not None:
+            raise ValueError("--pick requires --recipe")
+        art = ArtDirection(look=args.look, **{key: getattr(args, key) for key in ART_FIELDS})
+        if args.look == "classic" and art != ArtDirection():
+            raise ValueError("camera and lighting adjustments require --look cinema")
+        if args.look == "cinema":
+            args.clean = True
+        config = RenderConfig(width=args.width, height=args.height, frames=args.frames, seed=args.seed,
+                              preset=args.preset, subject=args.subject, supersample=args.supersample, art=art)
+        max_fps = 60 if args.format in ("movie", "still") else 50
+        if not 1 <= args.fps <= max_fps:
+            raise ValueError(f"fps must be 1...{max_fps} for this format")
+        if not 0 <= args.batch <= 512 or not 0 <= args.seed_gallery <= 128:
+            raise ValueError("batch must be 0...512 and seed gallery 0...128")
+        if not args.batch and (args.studio or args.cross_subject or args.top_k):
+            raise ValueError("--studio, --cross-subject and --top-k require a positive --batch")
+        if not 0 <= args.top_k <= args.batch:
+            raise ValueError("top-k must be between zero and batch size")
+        if args.format == "movie" and not shutil.which("ffmpeg"):
+            raise ValueError("MP4 needs FFmpeg. Choose a PNG or GIF export instead.")
+        width, height = preview_dimensions(args.width, args.height, args.scale_preview, args.look)
+        if args.format in ("gif", "video") and width * height * args.frames > 240_000_000:
+            raise ValueError("GIF frame budget exceeded. Use --scale-preview, --movie or --still.")
+        if args.output.is_symlink() or (args.output.exists() and
+                (not args.output.is_dir() or any(args.output.iterdir()))):
+            raise ValueError(f"Output is in use. Choose a new or empty folder: {args.output}")
+        output = args.output.resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        # Write nothing into an existing project. Same-volume rename cannot replace
+        # a non-empty directory, including one published by a racing export.
+        with tempfile.TemporaryDirectory(prefix=".starforge-", dir=output.parent) as stage:
+            work = Path(stage)
+            generate(args, config, work)
+            work.rename(output)
+    except (ValueError, OSError, RuntimeError) as error:
+        parser.error(str(error))
+    print(f"wrote Starforge release to {output}", flush=True)
     return 0
 
 
-def preview_dimensions(width: int, height: int, scale_preview: bool) -> tuple[int, int]:
+ART_FIELDS = ("exposure", "glow", "zoom", "angle", "phase", "pan_x", "pan_y")
+
+
+def generate(args, config: RenderConfig, output: Path) -> None:
+    def progress(value: int, message: str) -> None:
+        if args.progress:
+            print(f"progress {value} {message}", flush=True)
+
+    count = args.batch + args.seed_gallery
+
+    def candidate_progress(done: int) -> None:
+        progress(2 + 36 * done // count, f"Scoring {done} of {count}")
+
+    progress(1, "Preparing canvas")
+    curator = get_curator(args.curator)
+    assets = ["starforge_poster.png"]
+    seed_gallery = collection = None
+    selected = config
+    top_k = args.top_k or min(9, args.batch)
+    if args.seed_gallery:
+        progress(2, "Exploring seeds")
+        seed_gallery = build_seed_gallery(config, count=args.seed_gallery, curator=curator,
+                                          progress=candidate_progress)
+        selected = replace(config, seed=seed_gallery.selected_seed)
+        seed_gallery.image.save(output / "seed_gallery.png")
+        assets.append("seed_gallery.png")
+    if args.batch:
+        collection = build_collection(config, batch_count=args.batch, top_k=top_k, curator=curator,
+                                      subjects=list(SUBJECT_NAMES) if args.cross_subject else None,
+                                      studio=args.studio, progress=lambda n: candidate_progress(n + args.seed_gallery))
+        collection.image.save(output / "collection_gallery.png")
+        assets.append("collection_gallery.png")
+        winner = collection.entries[0]
+        selected = replace(config, seed=winner.seed, preset=winner.preset, subject=winner.genome.subject)
+        if args.studio:
+            assets.append("studio.html")
+    progress(40 if count else 10, "Rendering poster")
+    renderer = renderer_for(selected)
+    genome = renderer.genome
+    poster = renderer.render_poster(include_title=not args.clean)
+    if args.look == "classic":
+        poster.save(output / "starforge_poster.png", optimize=True)
+    else:
+        poster.save(output / "starforge_poster.png", compress_level=3)
+    del poster
+    reuse = args.format != "still" and not args.scale_preview and selected.supersample == 1
+    if not reuse:
+        del renderer
+    width, height = preview_dimensions(args.width, args.height, args.scale_preview, args.look)
+    video_status = {"mp4": "not requested", "webm": "not requested"}
+    if args.format != "still":
+        anim = renderer if reuse else renderer_for(replace(selected, width=width, height=height, supersample=1))
+
+        if reuse:
+            del renderer
+
+        samples = []
+        sample_indices = set(np.linspace(0, args.frames - 1, num=min(8, args.frames), dtype=int))
+
+        def frames():
+            for i, frame in enumerate(anim.iter_frames()):
+                if i in sample_indices and args.format != "movie":
+                    samples.append(ImageOps.contain(frame, (220, 480), Image.Resampling.LANCZOS))
+                start = 45 if count else 15
+                progress(start + (91-start) * i // args.frames, f"Frame {i + 1} of {args.frames}")
+                yield frame
+            progress(92, "Finishing encoders")
+
+        if args.format == "movie":
+            stream_movie(frames(), output / "starforge.mp4", width, height, fps=args.fps)
+            assets.append("starforge.mp4")
+            video_status["mp4"] = "written"
+        else:
+            stream = write_gif(frames(), output / "starforge.gif", count=args.frames, fps=args.fps)
+            if args.format == "video":
+                video_status = export_videos(stream, output, fps=args.fps)
+                for kind, status in video_status.items():
+                    if status == "written":
+                        assets.append("starforge." + kind)
+            else:
+                for _ in stream:
+                    pass
+            make_contact_sheet(samples, seed=selected.seed, preset=selected.preset).save(
+                output / "starforge_contact_sheet.png")
+            assets += ["starforge.gif", "starforge_contact_sheet.png"]
+
+    progress(98, "Saving recipe")
+    assets.append("index.html")
+    manifest = {
+        "project": "starforge-lab", "version": __version__, "recipe_version": 1,
+        "subject": args.subject, "selected_subject": selected.subject,
+        "seed": args.seed, "selected_seed": selected.seed,
+        "preset": args.preset, "selected_preset": selected.preset,
+        "selected_genome": genome.to_manifest(),
+        "width": config.width, "height": config.height, "frames": config.frames, "fps": args.fps,
+        "supersample": config.supersample, "preview_width": width, "preview_height": height,
+        "art": asdict(config.art), "clean": args.clean, "scale_preview": args.scale_preview,
+        "format": args.format,
+        "seed_gallery": args.seed_gallery,
+        "seed_candidates": ([candidate.to_manifest() for candidate in seed_gallery.candidates]
+                            if seed_gallery else [{"seed": selected.seed, "score": None}]),
+        "collection": [entry.to_manifest() for entry in collection.entries] if collection else [],
+        "studio": [], "batch": args.batch, "top_k": top_k,
+        "cross_subject": args.cross_subject, "curator": args.curator,
+        "video": video_status, "assets": assets,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "python": platform.python_version(),
+        "dependencies": {"numpy": np.__version__, "pillow": Image.__version__,
+                         "ffmpeg": shutil.which("ffmpeg") or "not found"},
+    }
+    if args.studio:
+        manifest["studio"] = write_studio_page(output, collection.all_entries, collection.ranking, manifest)
+    write_lab_page(output, manifest)
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+def preview_dimensions(width: int, height: int, scale_preview: bool, look: str = "classic") -> tuple[int, int]:
     if not scale_preview:
         return width, height
 
-    max_side = 900
+    max_side = 960 if look == "cinema" else 900
     longest = max(width, height)
     if longest <= max_side:
         return width, height
 
-    scale = max_side / longest
-    return max(64, int(round(width * scale))), max(64, int(round(height * scale)))
+    # Respect the engine's minimum short edge even for panorama canvases.
+    scale = max(max_side / longest, 64 / min(width, height))
+    return round(width * scale), round(height * scale)
 
 
 def make_contact_sheet(frames: list[Image.Image], seed: int, preset: str) -> Image.Image:
@@ -205,7 +243,7 @@ def make_contact_sheet(frames: list[Image.Image], seed: int, preset: str) -> Ima
         raise ValueError("make_contact_sheet requires at least one frame")
     samples = [frames[index] for index in np.linspace(0, len(frames) - 1, num=min(8, len(frames)), dtype=int)]
     thumb_width = 220
-    thumb_height = max(64, round(thumb_width * samples[0].height / samples[0].width))
+    thumb_height = max(64, min(480, round(thumb_width * samples[0].height / samples[0].width)))
     gutter = 16
     columns = min(4, len(samples))
     rows = int(np.ceil(len(samples) / columns))
@@ -214,28 +252,25 @@ def make_contact_sheet(frames: list[Image.Image], seed: int, preset: str) -> Ima
     sheet = Image.new(
         "RGB",
         (columns * thumb_width + (columns + 1) * gutter, rows * thumb_height + (rows + 1) * gutter + label_height),
-        (5, 6, 18),
+        (14, 14, 17),
     )
     draw = ImageDraw.Draw(sheet)
 
-    try:
-        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Avenir Next.ttc", size=22)
-    except OSError:
-        font = ImageFont.load_default(size=22)
-
-    draw.text((gutter, 13), f"STARFORGE LAB // {preset} // seed {seed}", font=font, fill=(220, 240, 248))
+    label = f"Loop frames     /     {preset.replace('-', ' ').title()}   ·   {seed}"
+    draw.text((gutter, 18), label, font=fit_font(label, sheet.width - 2 * gutter, 18), fill=(242, 242, 245))
     for index, frame in enumerate(samples):
         row, col = divmod(index, columns)
         x = gutter + col * (thumb_width + gutter)
         y = label_height + gutter + row * (thumb_height + gutter)
-        thumb = frame.resize((thumb_width, thumb_height), Image.Resampling.LANCZOS)
-        sheet.paste(thumb, (x, y))
-        draw.rectangle((x, y, x + thumb_width - 1, y + thumb_height - 1), outline=(93, 148, 172))
+        thumb = ImageOps.contain(frame, (thumb_width, thumb_height), Image.Resampling.LANCZOS)
+        sheet.paste(thumb, (x + (thumb_width - thumb.width) // 2, y + (thumb_height - thumb.height) // 2))
+        draw.rectangle((x, y, x + thumb_width - 1, y + thumb_height - 1), outline=(58, 58, 64))
 
     return sheet
 
 
-def write_studio_page(output: Path, entries: list[CollectionEntry], *, cross_subject: bool) -> list[dict[str, object]]:
+def write_studio_page(output: Path, entries: list[CollectionEntry], ranked: list[Ranked],
+                      manifest: dict) -> list[dict[str, object]]:
     """Write studio.html from a full collection sweep and return the de-biased
     ranking (frontier + per-subject) for the manifest."""
     candidates = [
@@ -249,14 +284,15 @@ def write_studio_page(output: Path, entries: list[CollectionEntry], *, cross_sub
         )
         for entry in entries
     ]
-    # rank once, share it between the HTML and the manifest.
-    ranked = rank_candidates(
-        [entry.score.reasons for entry in entries],
-        [entry.genome.subject for entry in entries],
-        raw_totals=[entry.score.total for entry in entries],
-    )
-    title = f"starforge studio // {'cross-subject ' if cross_subject else ''}sweep"
-    (output / "studio.html").write_text(build_studio_page(candidates, title=title, ranked=ranked))
+    # Direct render commands deliberately bypass the search, including for picks
+    # outside the top K. Keep the camera, timing, format and exact palette.
+    commands = {
+        pick.key: rerun_command(dict(manifest, selected_subject=pick.subject,
+                                      selected_seed=pick.seed, selected_preset=pick.preset), sweep=False)
+        for pick in candidates
+    }
+    html = build_studio_page(candidates, ranked=ranked, commands=commands, settings=pin_settings(manifest))
+    (output / "studio.html").write_text(html, encoding="utf-8")
 
     return [
         {
@@ -285,28 +321,29 @@ def copy_project_files(output: Path, root: Path | None = None) -> None:
             f"resolves onto the running starforge source at {root}; "
             "point --output at a separate directory"
         )
+    if output.is_symlink() or any(output.iterdir()):
+        raise ValueError("source snapshot needs a new empty directory")
     for name in ("README.md", "ARCHITECTURE.md", "pyproject.toml"):
-        source = root / name
-        if source.exists():
-            shutil.copy2(source, output / name)
+        shutil.copy2(root / name, output / name)
+    for name in ("starforge", "tests", "tools", ".github"):
+        if (root / name).is_dir():
+            shutil.copytree(root / name, output / name)
 
-    package_dir = output / "starforge"
-    tests_dir = output / "tests"
-    tools_dir = output / "tools"
 
-    for destination in (package_dir, tests_dir, tools_dir):
-        if destination.exists():
-            shutil.rmtree(destination)
+def main(argv: list[str] | None = None) -> int:
+    if argv is not None:
+        return _run(argv)
 
-    shutil.copytree(root / "starforge", package_dir)
-    shutil.copytree(root / "tests", tests_dir)
-    shutil.copytree(root / "tools", tools_dir)
-    github_dir = root / ".github"
-    if github_dir.exists():
-        destination = output / ".github"
-        if destination.exists():
-            shutil.rmtree(destination)
-        shutil.copytree(github_dir, destination)
+    def cancel(_signal, _frame):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, cancel)
+    try:
+        return _run(None)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == "__main__":

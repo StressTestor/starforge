@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -14,6 +15,7 @@ from starforge import __version__
 from starforge.cli import copy_project_files, make_contact_sheet
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="real video integration requires FFmpeg")
 def test_cli_writes_release_assets(tmp_path: Path) -> None:
     output = tmp_path / "release"
 

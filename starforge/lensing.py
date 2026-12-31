@@ -24,24 +24,26 @@ def apply_gravitational_lensing(
     pixel_center_x = (width - 1) / 2.0 + center_x * scale
     pixel_center_y = (height - 1) / 2.0 + center_y * scale
 
-    yy, xx = np.indices((height, width), dtype=np.float32)
-    dx = (xx - pixel_center_x) / scale
-    dy = (yy - pixel_center_y) / scale
-    radius = np.sqrt(dx * dx + dy * dy)
-    theta = np.arctan2(dy, dx)
+    warped = np.empty_like(source)
+    for y in range(0, height, 96):
+        rows = slice(y, y + 96)
+        yy, xx = np.indices((min(96, height - y), width), dtype=np.float32)
+        dx = (xx - pixel_center_x) / scale
+        dy = (yy + y - pixel_center_y) / scale
+        radius = np.sqrt(dx * dx + dy * dy)
+        theta = np.arctan2(dy, dx)
 
-    ring_pull = strength * np.exp(-((radius - event_horizon * 1.55) ** 2) / 0.035)
-    core_shear = strength * 0.38 / np.maximum(radius + 0.08, 0.08)
-    theta_source = theta + spin * np.exp(-(radius**2) / 0.34)
-    radius_source = radius + ring_pull + core_shear
+        ring_pull = strength * np.exp(-((radius - event_horizon * 1.55) ** 2) / 0.035)
+        core_shear = strength * 0.38 / np.maximum(radius + 0.08, 0.08)
+        theta_source = theta + spin * np.exp(-(radius**2) / 0.34)
+        radius_source = radius + ring_pull + core_shear
 
-    src_x = pixel_center_x + np.cos(theta_source) * radius_source * scale
-    src_y = pixel_center_y + np.sin(theta_source) * radius_source * scale
+        src_x = pixel_center_x + np.cos(theta_source) * radius_source * scale
+        src_y = pixel_center_y + np.sin(theta_source) * radius_source * scale
 
-    warped = _bilinear_sample(source, src_x, src_y)
-
-    caustic = np.exp(-((radius - event_horizon * 1.40) ** 2) / 0.0018)
-    warped = np.clip(warped.astype(np.float32) * (1.0 + caustic[..., None] * 0.18), 0, 255).astype(np.uint8)
+        sample = _bilinear_sample(source, src_x, src_y)
+        caustic = np.exp(-((radius - event_horizon * 1.40) ** 2) / 0.0018)
+        warped[rows] = np.clip(sample.astype(np.float32) * (1.0 + caustic[..., None] * 0.18), 0, 255)
     return Image.fromarray(warped, mode="RGB")
 
 

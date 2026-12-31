@@ -21,10 +21,23 @@ class ScoreResult:
 
 
 def prepare_score_array(image: Image.Image) -> np.ndarray:
-    """The 128x128 float RGB array every scorer works from. Exposed so a curator
-    that needs its own pixel measures can compute it once and hand it to
-    ``score_composition`` instead of resizing the image twice."""
-    return np.asarray(image.convert("RGB").resize((128, 128), Image.Resampling.BILINEAR), dtype=np.float32)
+    """Keep a fixed scale on the long side without squeezing landscapes into squares."""
+    factor = 160 / max(image.size)
+    size = tuple(max(2, round(side * factor)) for side in image.size)
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
+    return np.asarray(rgb.resize(size, Image.Resampling.BILINEAR), dtype=np.float32)
+
+
+def subject_distance(image: Image.Image, genome: Genome, shape: tuple[int, int]) -> np.ndarray:
+    """Distance from the projected subject center in short-side units."""
+    h, w = shape
+    yy, xx = np.indices(shape, dtype=np.float32)
+    # Classic uses height-relative world coordinates. Cinema records each axis
+    # relative to its own frame, so horizontal panning scales with the width.
+    x = genome.center_x if hasattr(genome, "field_seed") else genome.center_x * image.height / image.width
+    cx = (0.5 + x * 0.5) * (w - 1)
+    cy = (0.5 + genome.center_y * 0.5) * (h - 1)
+    return np.hypot(xx - cx, yy - cy) / min(w, h)
 
 
 def score_composition(image: Image.Image, genome: Genome, *, arr: np.ndarray | None = None) -> ScoreResult:
@@ -49,14 +62,12 @@ def score_composition(image: Image.Image, genome: Genome, *, arr: np.ndarray | N
     center_distance = ((focal_x - 0.5) ** 2 + (focal_y - 0.5) ** 2) ** 0.5
     focal_balance = max(0.0, 100.0 * (1.0 - abs(center_distance - 0.25) / 0.35))
 
-    bright_fraction = float((luminance > np.percentile(luminance, 82)).mean())
+    # An image-relative 82nd percentile can never put >24% of pixels above it.
+    # Penalize spill only when bright pixels occupy a large area of the frame.
+    bright_fraction = float((luminance > 160).mean())
     busy_penalty = -max(0.0, (bright_fraction - 0.24) * 180.0)
 
-    h, w = luminance.shape
-    yy, xx = np.indices((h, w), dtype=np.float32)
-    cx = (0.5 + genome.center_x * 0.42) * (w - 1)
-    cy = (0.5 + genome.center_y * 0.42) * (h - 1)
-    radius = np.sqrt(((xx - cx) / w) ** 2 + ((yy - cy) / h) ** 2)
+    radius = subject_distance(image, genome, luminance.shape)
     ring = (radius > 0.075) & (radius < 0.24)
     core = radius < 0.065
     ring_separation = 0.0

@@ -52,8 +52,8 @@ class StarforgeRenderer:
         # frame-centered radius drives the vignette so the frame darkens at the
         # image edges regardless of where the (off-center) subject sits — a
         # deliberate framing choice, not a side effect of the subject radius.
-        self._frame_radius = np.sqrt(self._x**2 + self._y**2)
-        self._vignette_mul = clamp01(1.18 - self._frame_radius * 0.55)[..., None].astype(np.float32)
+        frame_radius = np.sqrt(self._x**2 + self._y**2)
+        self._vignette_mul = clamp01(1.18 - frame_radius * 0.55)[..., None].astype(np.float32)
         builders = {
             "lensed-galaxy": self._build_galaxy,
             "neutron-star": self._build_pulsar,
@@ -75,6 +75,11 @@ class StarforgeRenderer:
     _RING_SHARPEN_GAIN = 0.0004
     _RING_BRIGHTNESS = 1.55
 
+    def _strips(self):
+        # Keep the full-resolution v7 arithmetic and bound short-lived RGB buffers.
+        for y in range(0, self.config.height, 96):
+            yield slice(y, y + 96)
+
     def _build_lensing(self) -> None:
         g = self.genome
         # primary disk: inclined projected ellipse (disk_thickness == cos i),
@@ -85,11 +90,11 @@ class StarforgeRenderer:
         self._flat_disk_theta = np.arctan2(disk_y, xr).astype(np.float32)
 
         # emergent photon ring from the strong-deflection divergence
-        self._luts = build_deflection_lut(g.photon_radius, g.lensing_strength, b_max=self._B_MAX)
-        self._ring_field = sample_emergent_ring(self._radius, self._luts, b_max=self._B_MAX)
+        luts = build_deflection_lut(g.photon_radius, g.lensing_strength, b_max=self._B_MAX)
+        ring_field = sample_emergent_ring(self._radius, luts, b_max=self._B_MAX)
 
         # gravitational fold: far side -> arc over the top, dim curl beneath
-        self._fold = build_disk_fold_map(
+        fold = build_disk_fold_map(
             self.config.width,
             self.config.height,
             center_x=g.center_x,
@@ -105,7 +110,7 @@ class StarforgeRenderer:
         # frame-invariant masks — depend only on geometry, so cache them once
         # rather than recomputing every animation frame.
         beam = 1.0 + 0.25 * g.beaming_strength * g.rotation_direction * np.cos(self._theta - g.disk_tilt)
-        self._arc_beam = beam[..., None].astype(np.float32)
+        arc_beam = beam[..., None].astype(np.float32)
         disk_shadow = np.exp(-(self._radius**2) / (g.horizon_radius * 0.5))
         self._disk_shadow_mul = (1.0 - disk_shadow * 0.82)[..., None].astype(np.float32)
         horizon = clamp01(1.0 - np.exp(-((self._radius / g.horizon_radius) ** 8)))
@@ -113,7 +118,22 @@ class StarforgeRenderer:
 
         # the smoothed disk (braids flattened) is the gather source for the
         # secondary arc; it has no phase dependence, so build it once here.
-        self._smooth_disk = self._disk_emission(self._flat_disk_radius, self._flat_disk_theta, 0.0, smooth=True)
+        smooth = np.empty((*self._flat_disk_radius.shape, 3), dtype=np.float32)
+        for rows in self._strips():
+            smooth[rows] = self._disk_emission(
+                self._flat_disk_radius[rows], self._flat_disk_theta[rows], 0.0, smooth=True
+            )
+        # The fold, its source and the image-space highlight never change during a loop.
+        # Gather once, in strips to bound the transient bilinear interpolation buffers.
+        self._secondary = np.empty_like(smooth)
+        for rows in self._strips():
+            top = _bilinear_sample_f(smooth, fold.src_top[0][rows], fold.src_top[1][rows])
+            bottom = _bilinear_sample_f(smooth, fold.src_bot[0][rows], fold.src_bot[1][rows])
+            self._secondary[rows] = (
+                top * fold.w_top[rows, :, None] * self._TOP_ARC_BRIGHTNESS * arc_beam[rows]
+                + bottom * fold.w_bot[rows, :, None] * self._BOTTOM_ARC_BRIGHTNESS
+            )
+        self._photon = self._photon_ring(ring_field)
 
     # ---- lensed-galaxy subject ----------------------------------------------
     _EINSTEIN_BASE = 0.27  # baseline Einstein radius, nudged by lensing_strength
@@ -423,11 +443,12 @@ class StarforgeRenderer:
         return image
 
     def render_animation_frames(self) -> list[Image.Image]:
-        frames: list[Image.Image] = []
+        return list(self.iter_frames())
+
+    def iter_frames(self):
         for index in range(self.config.frames):
             phase = index / self.config.frames
-            frames.append(self._render_frame(phase=phase, frame_index=index, include_title=False))
-        return frames
+            yield self._render_frame(phase=phase, frame_index=index, include_title=False)
 
     def _render_frame(self, phase: float, frame_index: int, include_title: bool) -> Image.Image:
         renderers = {
@@ -450,16 +471,16 @@ class StarforgeRenderer:
             center_x=self.genome.center_x,
             center_y=self.genome.center_y,
         )
-        lensed_background = np.asarray(lensed, dtype=np.float32) / 255.0
-
-        disk = self._accretion_disk(phase)
-        jets = self._relativistic_jets(phase)
-        photon = self._photon_ring()
-
-        rgb = lensed_background + disk + jets + photon
-        rgb = self._carve_event_horizon(rgb)
-        rgb = self._add_vignette(rgb)
-        return self._finish_frame(self._to_image(rgb), rng, include_title)
+        del background
+        backdrop = np.asarray(lensed)
+        result = np.empty_like(backdrop)
+        for rows in self._strips():
+            disk = self._accretion_disk(phase, rows)
+            jets = self._relativistic_jets(phase, rows)
+            rgb = backdrop[rows].astype(np.float32) / 255.0 + disk + jets + self._photon[rows]
+            rgb *= self._gravity_well[rows]
+            result[rows] = np.asarray(self._to_image(self._add_vignette(rgb, rows)))
+        return self._finish_frame(Image.fromarray(result), rng, include_title)
 
     @staticmethod
     def _coordinate_grid(width: int, height: int, aspect: float) -> tuple[np.ndarray, np.ndarray]:
@@ -518,45 +539,34 @@ class StarforgeRenderer:
             * self.preset.disk_power
         )
 
-    def _accretion_disk(self, phase: float) -> np.ndarray:
+    def _accretion_disk(self, phase: float, rows: slice) -> np.ndarray:
         """Inclined accretion disk plus its gravitationally lensed secondary
         image. The far side, re-gathered through the precomputed fold, arcs over
         the top of the shadow; a dimmer copy curls beneath. The arcs are the
         disk's own emission, so colour and texture stay consistent."""
-        primary = self._disk_emission(self._flat_disk_radius, self._flat_disk_theta, phase)
-
-        sx_top, sy_top = self._fold.src_top
-        sx_bot, sy_bot = self._fold.src_bot
-        arc_top = _bilinear_sample_f(self._smooth_disk, sx_top, sy_top) * self._fold.w_top[..., None]
-        arc_bot = _bilinear_sample_f(self._smooth_disk, sx_bot, sy_bot) * self._fold.w_bot[..., None]
-        # the gathered arc already carries the disk-frame Doppler beaming baked
-        # into _smooth_disk; _arc_beam is a SECOND, image-space highlight applied
-        # only to the top arc so its bright side lines up with the approaching
-        # rim. Two intentional, distinct weightings, not an accident.
-        secondary = arc_top * self._TOP_ARC_BRIGHTNESS * self._arc_beam + arc_bot * self._BOTTOM_ARC_BRIGHTNESS
+        primary = self._disk_emission(self._flat_disk_radius[rows], self._flat_disk_theta[rows], phase)
 
         # _disk_shadow_mul keeps the darkening confined to the captured shadow so
         # it does not bleed into and dim the over-shadow arc that hugs the rim.
-        return (primary + secondary) * self._disk_shadow_mul
+        return (primary + self._secondary[rows]) * self._disk_shadow_mul[rows]
 
-    def _relativistic_jets(self, phase: float) -> np.ndarray:
-        xj, yj = self._rotated(self.genome.jet_angle + math.pi / 2.0)
+    def _relativistic_jets(self, phase: float, rows: slice) -> np.ndarray:
+        xj, yj = self._rotated(self.genome.jet_angle + math.pi / 2.0, rows)
         wavering_x = xj + 0.020 * np.sin(yj * 11.0 + phase * math.tau + self.genome.background_twist)
         side_gain = np.where(yj >= 0.0, 1.0 + self.genome.jet_asymmetry, 1.0 - self.genome.jet_asymmetry * 0.65)
         side_length = np.where(yj >= 0.0, self.genome.jet_length, self.genome.jet_length * (1.0 - self.genome.jet_asymmetry * 0.35))
         shaft = np.exp(-(wavering_x**2) / (self.genome.jet_width**2)) * np.exp(-np.abs(yj) / side_length)
         core = np.exp(-(wavering_x**2) / max(self.genome.jet_width**2 * 0.18, 0.00008)) * np.exp(-np.abs(yj) / (side_length * 0.72))
         taper = clamp01((np.abs(yj) - self.genome.horizon_radius * 0.32) * 2.6)
-        flicker = 0.72 + 0.28 * np.sin(np.abs(self._y) * 26.0 - phase * math.tau * 2.5)
+        flicker = 0.72 + 0.28 * np.sin(np.abs(self._y[rows]) * 26.0 - phase * math.tau * 2.5)
         jet_color = np.asarray(self.preset.jet_color, dtype=np.float32)
         jet_core = np.asarray(self.preset.jet_core, dtype=np.float32)
         return ((shaft * flicker * taper * side_gain)[..., None] * jet_color + (core * taper * side_gain)[..., None] * jet_core) * 0.75 * self.preset.jet_power
 
-    def _photon_ring(self) -> np.ndarray:
+    def _photon_ring(self, ring: np.ndarray) -> np.ndarray:
         """Photon ring that EMERGES from the deflection piling up at the photon
         sphere, rather than a hand-drawn gaussian. The raw log-divergence from
         the LUT is normalized and sharpened; photon_tightness trims its width."""
-        ring = self._ring_field
         ring = ring / max(float(ring.max()), 1e-6)
         sharpen = self._RING_SHARPEN_BASE + self._RING_SHARPEN_GAIN / max(self.genome.photon_tightness, 1e-5)
         ring = np.clip(ring, 0.0, 1.0) ** sharpen
@@ -571,17 +581,19 @@ class StarforgeRenderer:
         bright *= 0.55 + 0.45 * rng.random((self.config.height, self.config.width), dtype=np.float32)
 
         color_jitter = rng.random((self.config.height, self.config.width, 3), dtype=np.float32)
-        colors = np.asarray((0.72, 0.84, 1.00), dtype=np.float32) + color_jitter * np.asarray((0.28, 0.18, 0.06), dtype=np.float32)
-        xr, yr = self._rotated(self.genome.disk_tilt)
+        colors = np.asarray((0.72, 0.84, 1.00), dtype=np.float32) + color_jitter[sparse] * np.asarray((0.28, 0.18, 0.06), dtype=np.float32)
+        # Keep the random draw sequence, but only shade lit pixels.
+        c, s = math.cos(self.genome.disk_tilt), math.sin(self.genome.disk_tilt)
+        x, y = self._gx[sparse], self._gy[sparse]
+        xr, yr = x * c + y * s, -x * s + y * c
         dust_lane = clamp01(1.0 - np.exp(-((yr * 4.0 + 0.24 * np.sin(xr * 4.0)) ** 2) / 0.50))
-        return bright[..., None] * colors * dust_lane[..., None]
+        color_jitter.fill(0)
+        color_jitter[sparse] = bright[sparse, None] * colors * dust_lane[:, None]
+        return color_jitter
 
-    def _carve_event_horizon(self, rgb: np.ndarray) -> np.ndarray:
-        return rgb * self._gravity_well
-
-    def _add_vignette(self, rgb: np.ndarray) -> np.ndarray:
+    def _add_vignette(self, rgb: np.ndarray, rows: slice = slice(None)) -> np.ndarray:
         floor = np.asarray((0.004, 0.004, 0.016), dtype=np.float32)
-        return rgb * self._vignette_mul + floor
+        return rgb * self._vignette_mul[rows] + floor
 
     @staticmethod
     def _to_image(rgb: np.ndarray) -> Image.Image:
@@ -618,19 +630,46 @@ class StarforgeRenderer:
     def _add_grain(self, image: Image.Image, rng: np.random.Generator) -> Image.Image:
         arr = np.asarray(image, dtype=np.int16)
         grain = rng.normal(0.0, self.preset.grain, size=arr.shape)
-        arr = np.clip(arr + grain, 0, 255).astype(np.uint8)
+        grain += arr
+        arr = np.clip(grain, 0, 255, out=grain).astype(np.uint8)
         return Image.fromarray(arr, mode="RGB")
 
     def _add_title(self, image: Image.Image) -> Image.Image:
         overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
         width, height = image.size
+        title = self.preset.title if self.config.title == "STARFORGE" else self.config.title
+
+        # Keep the large portrait print intact. A width-only type scale made
+        # the landscape title cover the artwork and collide with its metadata.
+        if width > height or width < 768:
+            side = min(width, height)
+            margin = max(5, round(side * 0.052))
+            room = max(1, width - 2 * margin)
+            bottom = height - margin
+            caption = f"{self.genome.subject.replace('-', ' ').upper()}    /    {self.config.seed}"
+            if side >= 150:
+                small = self._font(max(9, round(side * 0.022)), bold=False)
+                if draw.textlength(caption, font=small) <= room:
+                    draw.text((margin, bottom), caption, anchor="lb", font=small,
+                              fill=(*self.preset.metadata, 240), stroke_width=1, stroke_fill=(3, 3, 8, 130))
+                    bottom -= small.size + max(3, side // 80)
+            size = max(7, round(side * 0.073))
+            font = self._font(size, bold=True)
+            length = draw.textlength(title, font=font)
+            if length > room:
+                font = self._font(max(5, int(size * room / length)), bold=True)
+            draw.text((margin, bottom), title, anchor="lb", font=font, fill=(248, 248, 255, 245),
+                      stroke_width=max(1, side // 550), stroke_fill=(3, 3, 8, 120))
+            line_y = bottom - font.size
+            draw.line((margin, line_y, margin + min(side // 6, room), line_y),
+                      fill=(*self.preset.accent, 235), width=max(1, side // 300))
+            return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
 
         title_font = self._font(size=max(24, width // 13), bold=True)
         small_font = self._font(size=max(12, width // 48), bold=False)
         micro_font = self._font(size=max(10, width // 70), bold=False)
         margin = max(28, width // 22)
-        title = self.preset.title if self.config.title == "STARFORGE" else self.config.title
         subtitle = f"seed {self.config.seed} // preset {self.config.preset} // tilt {self.genome.disk_tilt:+.2f} // lensing {self.genome.lensing_strength:.3f}"
         from starforge import __version__
 
@@ -661,10 +700,11 @@ class StarforgeRenderer:
 
         return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
 
-    def _rotated(self, angle: float) -> tuple[np.ndarray, np.ndarray]:
+    def _rotated(self, angle: float, rows: slice = slice(None)) -> tuple[np.ndarray, np.ndarray]:
         c = math.cos(angle)
         s = math.sin(angle)
-        return self._gx * c + self._gy * s, -self._gx * s + self._gy * c
+        x, y = self._gx[rows], self._gy[rows]
+        return x * c + y * s, -x * s + y * c
 
     def _temperature_shift(self, rgb: np.ndarray, *, amount: float) -> np.ndarray:
         temp = self.genome.color_temperature * amount
@@ -685,3 +725,12 @@ class StarforgeRenderer:
                 except OSError:
                     continue
         return ImageFont.load_default(size=size)
+
+
+def renderer_for(config: RenderConfig):
+    """Classic stays portable. The Mac app and cinema exports use the same Metal pipeline."""
+    if config.art.look == "cinema":
+        from starforge.cinema import CinemaRenderer
+
+        return CinemaRenderer(config)
+    return StarforgeRenderer(config)

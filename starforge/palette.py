@@ -17,11 +17,11 @@ def gradient(values: np.ndarray, stops: tuple[tuple[float, tuple[float, float, f
         right_pos, right_color = stops[index + 1]
         span = max(right_pos - left_pos, 1e-6)
         mask = (source >= left_pos) & (source <= right_pos)
-        t = ((source - left_pos) / span)[..., None]
+        t = ((source[mask] - left_pos) / span)[:, None]
         left = np.asarray(left_color, dtype=np.float32)
         right = np.asarray(right_color, dtype=np.float32)
-        result = np.where(mask[..., None], left * (1.0 - t) + right * t, result)
+        result[mask] = left * (1.0 - t) + right * t
 
-    result = np.where((source >= stops[-1][0])[..., None], np.asarray(stops[-1][1], dtype=np.float32), result)
+    result[source >= stops[-1][0]] = stops[-1][1]
     return result
 

@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 from starforge.genome import Genome
-from starforge.scoring import ScoreResult, prepare_score_array, score_composition
+from starforge.scoring import ScoreResult, prepare_score_array, score_composition, subject_distance
 
 
 @runtime_checkable
@@ -59,15 +59,11 @@ class StudioCurator:
 
     def score(self, image: Image.Image, genome: Genome) -> ScoreResult:
         # compute the scoring array once and share it with score_composition so
-        # the 128x128 resize is not paid for twice.
+        # the thumbnail resize is not paid for twice.
         arr = prepare_score_array(image)
         base = score_composition(image, genome, arr=arr)
         luminance = arr[..., 0] * 0.2126 + arr[..., 1] * 0.7152 + arr[..., 2] * 0.0722
-        h, w = luminance.shape
-        yy, xx = np.indices((h, w), dtype=np.float32)
-        cx = (0.5 + genome.center_x * 0.42) * (w - 1)
-        cy = (0.5 + genome.center_y * 0.42) * (h - 1)
-        radius = np.sqrt(((xx - cx) / w) ** 2 + ((yy - cy) / h) ** 2)
+        radius = subject_distance(image, genome, luminance.shape)
 
         # subject focus: the subject region should clearly outshine the field
         subject_region = radius < 0.18

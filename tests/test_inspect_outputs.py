@@ -84,3 +84,58 @@ def test_inspect_reports_missing_manifest_key_cleanly(tmp_path, capsys, missing)
     err = capsys.readouterr().err
     assert "manifest missing keys" in err
     assert missing in err
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("poster", "poster differs"), ("pick", "order differs"), ("studio", "full sweep"),
+])
+def test_inspector_rejects_conflicting_selections(tmp_path, capsys, fault, reason):
+    from starforge.cli import main
+
+    out = tmp_path / "search"
+    assert main(["--output", str(out), "--width", "192", "--height", "108", "--still",
+                 "--batch", "5", "--top-k", "2", "--studio", "--cross-subject"]) == 0
+    inspect = _load_inspect()
+    assert inspect.main([str(out)]) == 0
+    manifest = out / "manifest.json"
+    data = json.loads(manifest.read_text())
+    if fault == "poster":
+        data["collection"].reverse()
+    elif fault == "pick":
+        data["studio"][1]["seed"] += 1
+    else:
+        data["studio"].pop()
+    manifest.write_text(json.dumps(data))
+    assert inspect.main([str(out)]) == 1
+    assert reason in capsys.readouterr().err
+
+
+def test_probe_validates_timing_and_padding(tmp_path, capsys):
+    import shutil
+
+    from starforge.cli import main
+
+    if not (shutil.which("ffprobe") and shutil.which("ffmpeg")):
+        pytest.skip("requires FFmpeg and ffprobe")
+    out = tmp_path / "movie"
+    assert main(["--output", str(out), "--width", "195", "--height", "107", "--frames", "11",
+                 "--fps", "30", "--movie"]) == 0
+    inspect = _load_inspect()
+    assert inspect.main([str(out)]) == 0
+    manifest = out / "manifest.json"
+    data = json.loads(manifest.read_text())
+    for key, wrong, error in [("preview_width", 192, "dimensions"), ("fps", 24, "timing"),
+                              ("frames", 10, "timing")]:
+        manifest.write_text(json.dumps({**data, key: wrong}))
+        assert inspect.main([str(out)]) == 1
+        assert error in capsys.readouterr().err
+    manifest.write_text(json.dumps(data))
+    (out / "starforge.mp4").write_bytes(b"broken")
+    assert inspect.main([str(out)]) == 1
+    assert "unreadable" in capsys.readouterr().err
+
+
+def test_inspector_handles_damaged_json(tmp_path, capsys):
+    (tmp_path / "manifest.json").write_bytes(b"{")
+    assert _load_inspect().main([str(tmp_path)]) == 1
+    assert "invalid Starforge export" in capsys.readouterr().err
