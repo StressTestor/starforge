@@ -157,7 +157,9 @@ def test_packaged_movie_without_external_tools(tmp_path, monkeypatch, width, hei
                      "--movie", "--phase", "0.4375", "--preset", "event-horizon"]) == 0
     movie = target / "starforge.mp4"
     assert movie.stat().st_size > 0
-    assert json.loads((target / "manifest.json").read_text())["dependencies"]["ffmpeg"] == "not found"
+    manifest = json.loads((target / "manifest.json").read_text())
+    assert manifest["dependencies"]["ffmpeg"] == "not found"
+    assert {p.name for p in target.iterdir()} == set(manifest["assets"]) | {"manifest.json"}
     assert inspect([str(target)]) == 0
     if shutil.which("ffprobe"):
         stream = json.loads(subprocess.check_output([
@@ -178,3 +180,5 @@ def test_packaged_movie_without_external_tools(tmp_path, monkeypatch, width, hei
     incomplete = subprocess.run([writer, "320", "180", "24", tmp_path / "partial.mp4"],
                                 input=b"short frame", capture_output=True)
     assert incomplete.returncode and b"Incomplete RGB frame" in incomplete.stderr
+    assert not (tmp_path / "partial.mp4").exists()
+    assert not list(tmp_path.glob(".movie-*"))

@@ -20,7 +20,15 @@ struct MovieWriter {
             guard !FileManager.default.fileExists(atPath: url.path),
                   (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil
             else { throw Failure("The movie destination already exists.") }
-            try encode(width: width, height: height, fps: fps, url: url)
+            // Fast-start encoding can leave an extra .sb-* movie beside the output.
+            // Stage inside the render job, including during cancellation, and keep only the MP4.
+            let files = FileManager.default
+            let work = url.deletingLastPathComponent().appendingPathComponent(".movie-\(UUID())")
+            try files.createDirectory(at: work, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: work) }
+            let movie = work.appendingPathComponent("loop.mp4")
+            try encode(width: width, height: height, fps: fps, url: movie)
+            try files.moveItem(at: movie, to: url)
         } catch {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
             exit(EXIT_FAILURE)
