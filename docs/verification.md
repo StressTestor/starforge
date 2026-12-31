@@ -137,4 +137,10 @@ The installed editor measurements above predate the portable release. These test
 - A first run left a duplicate fast-start file beside the MP4. The writer now stages it privately. The repeat run left only the expected files.
 - 158 Python tests passed on each of Python 3.12 and 3.14 with Metal enabled. All 16 Swift tests, the packaged checks and Classic service/CLI parity passed.
 
-The tests used an isolated environment on one Mac. They do not cover the first launch of a quarantined download on a clean Mac, older OS releases or Intel hardware. The signed ZIP has no Apple notarization ticket.
+### notarized release
+
+Apple notarized 7.1.0. The updated ZIP carries the ticket. I downloaded it from the public release, checked the SHA-256 digest, then ran `xcrun stapler validate`, `codesign --verify --deep --strict` and `syspolicy_check distribution` on the extracted app. All passed. Gatekeeper reported `Notarized Developer ID`.
+
+The locally packaged ZIP and the public download matched byte for byte. I launched the local copy with a fresh library. Its Afterglow PNG and 42-frame GIF matched the original release byte for byte. The 240 decoded frames of the 1080p60 H.264 export also matched.
+
+These checks used an isolated environment on one Mac. They do not cover a browser download on a second Mac, older OS releases or Intel hardware.

@@ -17,7 +17,9 @@ Starforge draws black holes, [neutron stars](docs/samples/starforge-mac.png), le
 
 The [Mac ZIP](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-7.1.0-macOS-arm64.zip) runs on **Apple silicon (M1 or later) with macOS 14 or newer**. Unzip it, drag `Starforge.app` into Applications and open it. You can export PNG, GIF and MP4 without installing anything else.
 
-This build is signed with a Developer ID. Apple hasn’t notarized it, so macOS may block the first launch. If you trust the download, follow [Apple’s instructions for opening the app](https://support.apple.com/en-us/102445). The [release](https://github.com/StressTestor/starforge/releases/tag/v7.1.0) includes checksums and the [full-quality demo](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Demo.mp4).
+The app is signed with a Developer ID and notarized by Apple. The ZIP includes the notarization ticket.
+
+[Release notes](https://github.com/StressTestor/starforge/releases/tag/v7.1.0) · [SHA-256 checksums](https://github.com/StressTestor/starforge/releases/download/v7.1.0/SHA256SUMS.txt) · [Full-quality demo](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Demo.mp4)
 
 ## the first minute
 

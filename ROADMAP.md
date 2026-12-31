@@ -16,7 +16,7 @@ The first test for this build is simple. Pick a frame the scorer dislikes, chang
 
 1. **Fresh Macs.** Verify the local build on a second Apple silicon generation, an older supported OS and a large external display. Check frame pacing with a visible, unobscured window and repeat during a movie export. Test an Intel build only with matching wheels.
 2. **Actual choices.** Ask first-time users to pick a favorite from the complete search before revealing the shortlist. Record time to first saved frame, missed favorites and near-duplicates. Agreement with the scoring function only measures consistency.
-3. **Distribution.** Notarize and staple the Developer ID build. Test the browser download on a second Mac with no development tools, then repeat with FFmpeg for WebM.
+3. **Distribution.** Test the notarized download through a browser on a second Mac with no development tools, then repeat with FFmpeg for WebM.
 4. **Print quality.** Compare smooth dark gradients and fine rings at print size before changing the pixel format. Keep new spectral color, high-bit-depth processing and dither opt-in until they justify a new rendering version.
 
 ## boundaries worth keeping

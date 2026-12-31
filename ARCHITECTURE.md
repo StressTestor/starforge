@@ -128,7 +128,7 @@ The persistence actor uses atomic file writes. A failed load disables writes to 
 
 Local SwiftPM builds stage `dist/StarforgeLab.app`. The builder copies the current Python package and Metal library together, uses existing runtime resources when available, and creates the icon locally. It refuses unknown or active builds and restores the previous local bundle on verification failure. The builder compiles the Python launcher for the app’s minimum macOS version. It does not install the app.
 
-GitHub Releases hosts the Developer ID signed Apple silicon ZIP, SHA-256 checksums, demo and walkthrough. The download bundles its Python runtime. The source tree contains only a short animated excerpt, a static cover and sample stills. Signing and publication happen separately from CI.
+GitHub Releases hosts the Apple silicon ZIP, SHA-256 checksums, demo and walkthrough. The app includes its Python runtime. Xcode signs it with a Developer ID and submits it to Apple for notarization. The ticket is stapled to the app before creating the ZIP and its checksum. The source tree contains only a short animated excerpt, a static cover and sample stills. Signing and publication happen separately from CI.
 
 GitHub Actions defines an Ubuntu job for the editable install, tests, FFmpeg, smoke render and wheel run outside the checkout. Its macOS job runs the Python suite plus Swift build, tests and manifest checks. Device-dependent Metal tests require a local Mac with a GPU.
 
