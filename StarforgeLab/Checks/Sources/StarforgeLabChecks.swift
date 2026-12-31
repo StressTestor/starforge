@@ -31,7 +31,8 @@ struct StarforgeLabChecks {
         for fixture in ["plain_manifest", "full_manifest", "studio_curator_manifest"] {
             let data = try Data(contentsOf: checkoutRoot().appendingPathComponent("StarforgeLab/Checks/Fixtures/\(fixture).json"))
             let manifest = try Manifest.decode(from: data)
-            try check(manifest.version == packageVersion(), "\(fixture) version follows vendored package")
+            // Exercise the original 7.0.1 records on every release. The fresh render below checks today's version.
+            try check(manifest.version == "7.0.1", "\(fixture) retains its original version")
             try assertJSONRoundTrips(manifest, original: data)
         }
 

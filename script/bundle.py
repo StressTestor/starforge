@@ -15,6 +15,26 @@ APP = ROOT / "dist/StarforgeLab.app"
 BINARY = "Contents/MacOS/StarforgeLab"
 MARKER = "Contents/Resources/StarforgeBuild"
 STAMP = "Local Starforge build"
+MIN_SYSTEM = "14.0"
+
+
+def version():
+    text = (ROOT / "starforge/__init__.py").read_text()
+    match = re.search(r'^__version__ = "([0-9]+\.[0-9]+\.[0-9]+)"$', text, re.MULTILINE)
+    if not match:
+        raise ValueError("Missing Starforge release version")
+    return match[1]
+
+
+def build_launcher(resources):
+    # A cached launcher can inherit a newer minimum OS from the build host.
+    # Compile the tiny helper for the same deployment target as the Swift app.
+    frameworks = resources / "Python.xcframework/macos-arm64_x86_64"
+    subprocess.run([
+        "xcrun", "clang", f"-mmacosx-version-min={MIN_SYSTEM}", "-F", frameworks,
+        "-framework", "Python", "-Wl,-rpath,@executable_path/../Python.xcframework/macos-arm64_x86_64",
+        ROOT / "StarforgeLab/Support/python_launcher.c", "-o", resources / "bin/python3",
+    ], check=True)
 
 
 def stage(app, binary, temp):
@@ -30,9 +50,13 @@ def stage(app, binary, temp):
     if all((PAYLOAD / x).exists() for x in ["bin/python3", "pysite", "Python.xcframework"]):
         for folder in ("pysite", "Python.xcframework"):
             shutil.copytree(PAYLOAD / folder, resources / folder, symlinks=True)
-        shutil.copy2(PAYLOAD / "bin/python3", resources / "bin")
+        build_launcher(resources)
         if (PAYLOAD / "BUILDINFO").is_file():
-            shutil.copy2(PAYLOAD / "BUILDINFO", resources)
+            # Vendor provenance only. An old checkout hash is not the engine version.
+            info = (PAYLOAD / "BUILDINFO").read_text().splitlines()
+            metadata = [line for line in info if line.startswith(
+                ("python_apple_support=", "wheel_platform=", "numpy=", "pillow="))]
+            (resources / "BUILDINFO").write_text("\n".join([*metadata, f"starforge={version()}", ""]))
     else:
         print("Development build. Exports need this checkout and its Python dependencies.", file=sys.stderr)
 
@@ -44,8 +68,8 @@ def stage(app, binary, temp):
         "CFBundleExecutable": "StarforgeLab", "CFBundleIdentifier": "app.starforge.lab",
         "CFBundleName": "Starforge", "CFBundleDisplayName": "Starforge",
         "CFBundleIconFile": "Starforge.icns", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "7.0.1", "CFBundleVersion": "701",
-        "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0",
+        "CFBundleShortVersionString": version(), "CFBundleVersion": "710",
+        "NSHighResolutionCapable": True, "LSMinimumSystemVersion": MIN_SYSTEM,
         "NSPrincipalClass": "NSApplication",
     }))
 

@@ -32,7 +32,7 @@ mkdir -p "$BUILD/extract"
 tar -xzf "$BUILD/$PYTHON_ASSET" -C "$BUILD/extract"
 cp -R "$BUILD/extract/Python.xcframework" "$RESOURCES/Python.xcframework"
 
-cc -arch arm64 -arch x86_64 \
+cc -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 \
   -I "$RESOURCES/Python.xcframework/macos-arm64_x86_64/Python.framework/Headers" \
   -F "$RESOURCES/Python.xcframework/macos-arm64_x86_64" \
   -framework Python \

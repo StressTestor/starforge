@@ -63,3 +63,20 @@ def test_failed_verification_restores_previous_build(destination, monkeypatch):
         bundle.main("release", "--verify")
     assert (destination / "payload").read_text() == "previous"
     assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_bundle_and_wheel_share_the_release_version():
+    import tomllib
+    from starforge import __version__
+
+    metadata = tomllib.loads((bundle.ROOT / "pyproject.toml").read_text())
+    assert bundle.version() == metadata["project"]["version"] == __version__
+
+
+def test_launcher_uses_the_app_deployment_target(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bundle.subprocess, "run", lambda args, check: calls.append(args))
+    bundle.build_launcher(tmp_path)
+    assert len(calls) == 1
+    assert f"-mmacosx-version-min={bundle.MIN_SYSTEM}" in calls[0]
+    assert calls[0][-1] == tmp_path / "bin/python3"
