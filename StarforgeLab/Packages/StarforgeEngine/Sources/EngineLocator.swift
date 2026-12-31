@@ -58,6 +58,7 @@ public enum EngineLocator {
 
     private static func baseEnvironment() -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "STARFORGE_MOVIE_WRITER")
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["PYTHONHASHSEED"] = "0"
         environment["PYTHONNOUSERSITE"] = "1"
@@ -82,6 +83,10 @@ public enum EngineLocator {
         environment["PYTHONPATH"] = pythonPath([engine, pysite])
         environment["PYTHONHOME"] = pythonHome.path
         environment["STARFORGE_METAL_LIBRARY"] = resources.appendingPathComponent("bin/libStarforgeMetal.dylib").path
+        let writer = resources.appendingPathComponent("bin/StarforgeMovie")
+        if FileManager.default.isExecutableFile(atPath: writer.path) {
+            environment["STARFORGE_MOVIE_WRITER"] = writer.path
+        }
         return EngineLocations(
             executableURL: python,
             environment: environment,

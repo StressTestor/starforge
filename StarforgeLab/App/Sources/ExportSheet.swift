@@ -109,12 +109,12 @@ struct ExportSheet: View {
             .frame(minHeight: 120, alignment: .top)
             Hairline()
             Destination(studio: studio)
-            if !studio.canEncode {
-                Text("MP4 and All formats require FFmpeg. PNG and GIF are available.")
-                    .font(.callout).foregroundStyle(needsEncoder ? Color.ember : Color.ash)
+            if !studio.hasFFmpeg {
+                Text(studio.encoderNote)
+                    .font(.callout).foregroundStyle(studio.canExport(kind) ? Color.ash : Color.ember)
             }
             SheetActions(studio: studio, request: request, title: "Export \(kind.name)",
-                         disabled: needsEncoder && !studio.canEncode) {
+                         disabled: !studio.canExport(kind)) {
                 studio.lastKind = kind
                 studio.export(request, name: studio.current.recipe.subject.title)
             }
@@ -182,7 +182,7 @@ struct SearchSheet: View {
     @State private var samples = 1
 
     private var searching: Bool { !classic || classicSearch }
-    private var missingEncoder: Bool { (kind == .movie || kind == .video) && !studio.canEncode }
+    private var missingEncoder: Bool { !studio.canExport(kind) }
     private var request: RenderRequest {
         var result = studio.current.request(kind)
         if searching {
@@ -253,7 +253,7 @@ struct SearchSheet: View {
             Hairline()
             Destination(studio: studio)
             if missingEncoder {
-                Text("Movie export requires FFmpeg. PNG and GIF are available.").foregroundStyle(Color.ember)
+                Text(studio.encoderNote).foregroundStyle(Color.ember)
             }
             SheetActions(studio: studio, request: request, title: searching ? "Run search" : "Render classic",
                          disabled: missingEncoder) {

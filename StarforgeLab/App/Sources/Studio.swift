@@ -66,7 +66,21 @@ final class Studio {
     var reviewing: SelectionReview?
     var notice: String?
     var lastKind = ExportKind.still
-    var canEncode = false
+    var hasFFmpeg = false
+    var hasMovieWriter = false
+
+    func canExport(_ kind: ExportKind) -> Bool {
+        switch kind {
+        case .still, .gif: true
+        case .movie: hasMovieWriter || hasFFmpeg
+        case .video: hasFFmpeg
+        }
+    }
+
+    var encoderNote: String {
+        hasMovieWriter ? "WebM needs FFmpeg. PNG, MP4 and GIF are available."
+                       : "MP4 and All formats require FFmpeg. PNG and GIF are available."
+    }
 
     @ObservationIgnored private let storage: LibraryStore
     @ObservationIgnored private let service = RenderService()
@@ -113,7 +127,10 @@ final class Studio {
     func start() async {
         guard renderer == nil, loadError == nil else { return }
         let pipeline = Task.detached(priority: .userInitiated) { try CanvasRenderer() }
-        let encoder = Task.detached { EngineLocator.hasFFmpeg }
+        let encoder = Task.detached {
+            let locations = try? EngineLocator.locate()
+            return (EngineLocator.hasFFmpeg, locations?.environment["STARFORGE_MOVIE_WRITER"] != nil)
+        }
         do {
             (library, exports) = try await storage.load()
             writable = true
@@ -126,7 +143,7 @@ final class Studio {
         } catch {
             self.error = "Couldn’t read your library. Editing is available, but saving changes is disabled. \(error.localizedDescription)"
         }
-        canEncode = await encoder.value
+        (hasFFmpeg, hasMovieWriter) = await encoder.value
         do {
             renderer = try await pipeline.value
         } catch {

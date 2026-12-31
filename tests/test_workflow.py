@@ -134,6 +134,7 @@ def test_directory_is_not_published_on_cancel(tmp_path):
 
 
 def test_optional_video_reports_missing_encoder(tmp_path, monkeypatch):
+    monkeypatch.delenv("STARFORGE_MOVIE_WRITER", raising=False)
     monkeypatch.setenv("PATH", "")
     out = tmp_path / "no-codec"
     manifest = render(out, "--video")

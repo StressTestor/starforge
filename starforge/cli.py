@@ -24,7 +24,7 @@ from starforge.recipes import pin_settings, read_recipe
 from starforge.renderer import renderer_for
 from starforge.selection import Ranked
 from starforge.studio import StudioCandidate, build_studio_page
-from starforge.video import export_videos, stream_movie, write_gif
+from starforge.video import export_videos, movie_writer, stream_movie, write_gif
 
 
 def _run(argv: list[str] | None) -> int:
@@ -57,7 +57,7 @@ def _run(argv: list[str] | None) -> int:
     formats.add_argument("--still", action="store_const", dest="format", const="still",
                          help="Render just the poster and its recipe.")
     formats.add_argument("--movie", action="store_const", dest="format", const="movie",
-                         help="Poster and MP4 only. Requires FFmpeg.")
+                         help="Poster and MP4 only. Uses FFmpeg or the bundled Mac encoder.")
     parser.set_defaults(format="gif")
     parser.add_argument("--look", choices=("classic", "cinema"), default="classic")
     for key in ART_FIELDS:
@@ -86,7 +86,7 @@ def _run(argv: list[str] | None) -> int:
             raise ValueError("--studio, --cross-subject and --top-k require a positive --batch")
         if not 0 <= args.top_k <= args.batch:
             raise ValueError("top-k must be between zero and batch size")
-        if args.format == "movie" and not shutil.which("ffmpeg"):
+        if args.format == "movie" and not (shutil.which("ffmpeg") or movie_writer()):
             raise ValueError("MP4 needs FFmpeg. Choose a PNG or GIF export instead.")
         width, height = preview_dimensions(args.width, args.height, args.scale_preview, args.look)
         if args.format in ("gif", "video") and width * height * args.frames > 240_000_000:

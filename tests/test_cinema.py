@@ -135,3 +135,46 @@ def test_scaled_loop_keeps_full_portrait_recipe_and_poster(tmp_path):
     assert (recipe["preview_width"], recipe["preview_height"]) == (540, 960)
     with Image.open(out / "starforge_poster.png") as poster, Image.open(out / "starforge.gif") as loop:
         assert poster.size == (1080, 1920) and loop.size == (540, 960)
+
+
+@pytest.mark.parametrize(("width", "height", "count", "rate"), [
+    (320, 180, 240, 60), (191, 107, 42, 24),
+])
+def test_packaged_movie_without_external_tools(tmp_path, monkeypatch, width, height, count, rate):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    writer = Path(os.getenv("STARFORGE_MOVIE_WRITER", ".build/release/StarforgeMovie")).resolve()
+    assert writer.is_file(), "Build the full release before testing the packaged movie writer"
+    target = tmp_path / "movie with spaces"
+    with monkeypatch.context() as clean:
+        clean.setenv("STARFORGE_MOVIE_WRITER", str(writer))
+        clean.setenv("PATH", "/usr/bin:/bin")
+        assert shutil.which("ffmpeg") is None
+        assert main(["--output", str(target), "--look", "cinema", "--width", str(width),
+                     "--height", str(height), "--frames", str(count), "--fps", str(rate),
+                     "--movie", "--phase", "0.4375", "--preset", "event-horizon"]) == 0
+    movie = target / "starforge.mp4"
+    assert movie.stat().st_size > 0
+    assert json.loads((target / "manifest.json").read_text())["dependencies"]["ffmpeg"] == "not found"
+    assert inspect([str(target)]) == 0
+    if shutil.which("ffprobe"):
+        stream = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-of", "json", "-show_streams", movie]))["streams"][0]
+        assert (stream["width"], stream["height"]) == (width + width % 2, height + height % 2)
+        assert stream["codec_name"] == "h264" and stream["avg_frame_rate"] == f"{rate}/1"
+        assert int(stream["nb_frames"]) == count and float(stream["duration"]) == count / rate
+    if shutil.which("ffmpeg"):
+        raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", movie, "-frames:v", "1",
+                                       "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+        frame = np.frombuffer(raw, np.uint8).reshape((height + height % 2, width + width % 2, 3))
+        png = np.asarray(Image.open(target / "starforge_poster.png"), dtype=float)
+        assert np.abs(frame[:height, :width] - png).mean() < 6
+
+    original = movie.read_bytes()
+    attempt = subprocess.run([writer, "320", "180", "24", movie], input=b"", capture_output=True)
+    assert attempt.returncode and b"already exists" in attempt.stderr and movie.read_bytes() == original
+    incomplete = subprocess.run([writer, "320", "180", "24", tmp_path / "partial.mp4"],
+                                input=b"short frame", capture_output=True)
+    assert incomplete.returncode and b"Incomplete RGB frame" in incomplete.stderr

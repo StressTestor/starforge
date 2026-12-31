@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -59,18 +60,29 @@ def build_ffmpeg_command(frame_pattern: Path, output_path: Path, *, fps: int, ki
             *_output_options(output_path, kind)]
 
 
+def movie_writer() -> str | None:
+    """Only the Mac bundle provides a native writer. Never search PATH for this helper."""
+    path = os.environ.get("STARFORGE_MOVIE_WRITER")
+    if path and os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK):
+        return path
+    return None
+
+
 def stream_movie(frames: Iterable[Image.Image], output: Path, width: int, height: int, *,
                  fps: int, webm: bool = False) -> None:
     """One pipe feeds all requested encoders. No frame list or intermediate PNGs."""
     targets = [output]
     if webm:
         targets.append(output.with_suffix(".webm"))
-    command = [
-        "ffmpeg", "-nostdin", "-v", "error", "-n", "-f", "rawvideo", "-pix_fmt", "rgb24",
-        "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
-    ]
-    for target in targets:
-        command.extend(_output_options(target, target.suffix[1:]))
+    if not webm and not shutil.which("ffmpeg") and (writer := movie_writer()):
+        command = [writer, str(width), str(height), str(fps), str(output)]
+    else:
+        command = [
+            "ffmpeg", "-nostdin", "-v", "error", "-n", "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
+        ]
+        for target in targets:
+            command.extend(_output_options(target, target.suffix[1:]))
     with tempfile.TemporaryFile() as log, subprocess.Popen(command, stdin=subprocess.PIPE, stderr=log) as proc:
         try:
             with proc.stdin:

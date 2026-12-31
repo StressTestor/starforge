@@ -21,7 +21,7 @@ struct StudioTests {
         }
         let studio = Studio()
         studio.current.recipe.seed = 9_007_199_254_740_991
-        studio.canEncode = true
+        studio.hasFFmpeg = true
         var heights = Set<CGFloat>()
         for format in ExportKind.allCases {
             studio.lastKind = format
@@ -29,9 +29,15 @@ struct StudioTests {
         }
         // A resized sheet can keep its old origin and cut off the preview on macOS.
         #expect(heights.count == 1)
-        studio.canEncode = false
+        studio.hasFFmpeg = false
         studio.lastKind = .movie
         measure("movie without encoder", ExportSheet(studio: studio))
+        studio.hasMovieWriter = true
+        let native = ExportKind.allCases.map { kind in
+            studio.lastKind = kind
+            return measure("native " + kind.rawValue, ExportSheet(studio: studio)).height
+        }
+        #expect(Set(native).count == 1)
         measure("search", SearchSheet(studio: studio, classic: false))
         measure("classic", SearchSheet(studio: studio, classic: true))
         measure("classic with search and movie", SearchSheet(studio: studio, classic: true,
@@ -145,6 +151,16 @@ struct StudioTests {
         if let largest = intervals.max() {
             print("Editor job \(start.duration(to: .now)), \(intervals.count) main actor samples, largest gap \(largest)")
         }
+    }
+
+    @Test func bundledWriterEnablesMP4WithoutOfferingWebM() {
+        let studio = Studio()
+        #expect(studio.canExport(.still) && studio.canExport(.gif))
+        #expect(!studio.canExport(.movie) && !studio.canExport(.video))
+        studio.hasMovieWriter = true
+        #expect(studio.canExport(.movie) && !studio.canExport(.video))
+        studio.hasFFmpeg = true
+        #expect(ExportKind.allCases.allSatisfy { studio.canExport($0) })
     }
 
     @Test func pinnedFramesRetainCameraAndTiming() throws {

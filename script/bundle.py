@@ -22,6 +22,7 @@ def stage(app, binary, temp):
     (resources / "bin").mkdir(parents=True)
     (app / BINARY).parent.mkdir()
     shutil.copy2(binary / "StarforgeLab", app / BINARY)
+    shutil.copy2(binary / "StarforgeMovie", resources / "bin")
     shutil.copy2(binary / "libStarforgeMetal.dylib", resources / "bin")
     # Reuse the runtime only. Always stage the current engine and shader together.
     shutil.copytree(ROOT / "starforge", resources / "engine/starforge",

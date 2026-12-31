@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "StarforgeEngine", targets: ["StarforgeEngine"]),
         .library(name: "StarforgePersistence", targets: ["StarforgePersistence"]),
         .executable(name: "StarforgeLab", targets: ["StarforgeLab"]),
+        .executable(name: "StarforgeMovie", targets: ["StarforgeMovie"]),
         .executable(name: "StarforgeLabChecks", targets: ["StarforgeLabChecks"]),
         .executable(name: "StarforgeLabParity", targets: ["StarforgeLabParity"])
     ],
@@ -40,6 +41,7 @@ let package = Package(
             dependencies: ["StarforgeCore", "StarforgeEngine", "StarforgePersistence", "StarforgeMetal"],
             path: "StarforgeLab/App/Sources"
         ),
+        .executableTarget(name: "StarforgeMovie", path: "StarforgeLab/Movie/Sources"),
         .executableTarget(
             name: "StarforgeLabChecks",
             dependencies: ["StarforgeCore", "StarforgeEngine", "StarforgePersistence", "StarforgeMetal"],
