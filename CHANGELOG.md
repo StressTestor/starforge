@@ -1,5 +1,16 @@
 # changelog
 
+## v7.1.0 - 2026-12-31
+
+- The [Apple silicon download](https://github.com/StressTestor/starforge/releases/tag/v7.1.0) includes its own Python runtime and H.264 encoder. PNG, GIF and MP4 work offline without a separate install. WebM still needs FFmpeg.
+- The Mac editor opens on a live Metal canvas with four scenes, five palettes, camera and light controls, frame stepping, a synchronized comparison wipe and saved compositions. Classic renders remain available from the File menu and CLI.
+- Search follows the requested aspect ratio. Studio, the poster and direct replay agree on the chosen composition. Versioned manifests and portable pins retain the camera, timing and selected identity.
+- Exports use a fresh destination and private staging. Active jobs report progress and support cancellation while the canvas stays editable. The previous library index remains untouched.
+- PNG, GIF, MP4 and matched multi-format exports share one timing model. A smaller loop can accompany a full-resolution poster. Frame streaming, bounded Classic buffers and overlapping palette work cut render time and memory use.
+- Python package discovery is explicit. The local builder stages current sources, protects running and unrecognized apps, and verifies that the opening frame drew. CI covers the wheel and Mac targets.
+
+See [local verification](docs/verification.md) for performance measurements, regressions and limits.
+
 ## v7.0.1 - 2026-06-19
 
 three real bugs, surfaced by an external integration consuming the engine contract.
