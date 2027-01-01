@@ -1,5 +1,69 @@
 # starforge on the Mac
 
+## 7.2 source build
+
+The expansion starts at `5bff5db` (7.1.0). These are local checks on one M5 Mac with 16 GiB and macOS 27.0.1. The public download and the tests further down are for 7.1.0. The new frames in [Featured](samples/featured.jpg) and the [six black holes](samples/black-hole-forms.jpg) came from the Cinema renderer.
+
+The local build passed 195 Python tests and 29 Swift tests. `StarforgeLabChecks` checked the preview against the exported pixels, the comparison divider and all nine loops. Its mid-frame cancellation check took 784 ms in one run and 2,057 ms during trailer encoding. `StarforgeLabParity` matched the selected genome and poster.
+
+With the window visible, `./script/build_and_run.sh --verify` reported a first drawable callback 30.50 ms after submission. This excludes launch and shader compilation. The later check with the display asleep reported GPU completion only.
+
+The executable initially had a linker signature with no resource seal. The staged app failed `codesign --verify --deep --strict`. Signing the assembled local bundle ad hoc made that check pass. A test alters one resource in a temporary build and checks that validation fails. The 7.2 build is for local development. Apple notarization applies to the 7.1.0 download.
+
+### how much work each frame takes
+
+Release build, `StarforgeLabChecks --benchmark`, 1920 × 1080. Each cell is the median of 120 offscreen frames in milliseconds after six warmups. The measurement includes CPU readback. The first nine-scene version used one fragment program for every subject. The optimized version specializes the program for each scene and creates its pipelines concurrently.
+
+| subject | 7.1.0 | first nine-scene build | specialized pipelines |
+| --- | ---: | ---: | ---: |
+| black hole | 6.08 | 10.12 | 5.82 |
+| lensed galaxy | 10.25 | 13.01 | 9.32 |
+| neutron star | 8.62 | 9.04 | 7.95 |
+| wormhole | 8.71 | 9.54 | 8.63 |
+| Rings | n/a | 17.19 | 11.11 |
+| Siphon | n/a | 23.52 | 14.12 |
+| Veil | n/a | 26.10 | 15.96 |
+| Perihelion | n/a | 18.80 | 11.66 |
+| Totality | n/a | 11.23 | 8.79 |
+
+For the moving Galaxy and Last Light comparison, `--pace 1810 1018` measured 6.29 ms median and 9.91 ms p95 from submission to completion, with a maximum of 12.50 ms. All 240 submissions finished within 16.67 ms. The test uses a private texture. Only the window measurements below include the display.
+
+### in the window
+
+The desktop app ran in an isolated profile. Selecting Featured on a 9:16 canvas applied Cassini’s −53° portrait camera. Changing the aspect ratio first kept the original −6° composition. Also exercised the nine-shot grid, switching scenes during playback, adjusting a locked seed, branching and returning to a batch, reversing without pausing, comparing Cinders to Polar jets, cancelling MP4, and reopening a saved render.
+
+Reproduced an Escape key conflict while recording the new controls. With Locks open, Escape could switch the strip away from Featured and leave the popover open. Checked the fix in both the strip and the larger grid, including entering Focus with the popover open. Checked keyboard navigation in Focus to keep hidden controls out of the tab order.
+
+During a long Rings run at 1537 × 864, the mean of 154 complete samples was 59.93 fps. On the optimized build, the short samples with all timestamps present ranged from 58.54 to 60 fps while switching subjects and entering Focus. Three samples lacked all 120 intervals, including the short comet run. These are observations on this display, with the app’s motion resolution limits. Pausing restores the full canvas.
+
+### playing while exporting
+
+The demanding case was **Featured → Sea Glass** at 9:16. Export 2160 × 3840 H.264 with FFmpeg at 60 fps for four seconds, press Space, enter and leave Focus and switch the live palette to Cold Singularity. All exports retained the initial Event Horizon palette.
+
+The original 4K worker submitted a whole frame at once. The new worker draws in horizontal bands using full-frame coordinates and reads the image back once. This gives the display a chance to draw between passes. For a 2160-pixel width the bands are 256 rows high.
+
+| GPU scheduling | elapsed export | complete samples | median displayed fps | intervals over 25 ms |
+| --- | ---: | ---: | ---: | ---: |
+| full frame | 26.48 s | 8 | 48.98 | 178 / 960 |
+| bands, first comparison | 28.42 s | 11 | 58.54 | 29 / 1,320 |
+| bands, separate progress observations | 27.96 s | 11 | 58.54 | 32 / 1,320 |
+| bands, hidden controls still tabbable (rejected) | 29.57 s | 11 | 59.02 | 20 / 1,320 |
+| bands, layout pass, window initially covered | 30.24 s | 10 | 47.70 | 254 / 1,200 |
+| bands, same layout, fresh foreground launch | 31.36 s | 13 | 56.69 | 63 / 1,560 |
+
+Each row is a separate run on the same Mac. Timings span creation of the private staging folder to the completed manifest. Only samples fully inside the job with 120 distinct display intervals count, including window resizes. The editor rendered at 580 × 1030 normally and 720 × 1280 in Focus. All six MP4s matched byte for byte. Every poster matched the original portrait PNG.
+
+The median of the samples’ p95 frame intervals went from 33.33 to 16.67 ms in the first comparison. Allow two to five extra seconds for this export. Playback can still hitch during a window transition. One repeat after bringing a covered window forward ran slower than the baseline. That run alone does not establish the cause. The preview layout keeps hidden controls disabled for keyboard access.
+
+### saving and reopening
+
+- Checked 15 native H.264 files at 1920 × 1080, 240 frames and 60 fps. Each ran four seconds. The original Featured and black hole posters matched all 15 renders after shader specialization.
+- A separate Nightfall export made a 640 × 360 GIF, H.264 MP4 and VP9 WebM. Each decoded to 48 frames and 2.000 seconds. Replaying its manifest reproduced the PNG byte for byte.
+- Rendered all nine Featured recipes in landscape and portrait at a 3840-pixel long edge. Checked the 18 PNGs against their saved dimensions and compared every RGB channel of the full-frame and banded versions. All matched. Each recipe opened in the native decoder.
+- Across 40 older Cinema frames from 7.1.0, 1,214 of 15,552,000 RGB channels differed by one level out of 255. No channel differed by more. Old art is visually stable on this machine. Use the original build for byte-exact archival work.
+
+## earlier 7.1 work
+
 Local check on 2026-12-31. Apple M5, 16 GiB, arm64, macOS 27.0.1, Swift 6.4.4, NumPy 2.4.2, Pillow 12.1.0 and FFmpeg 9.0.2. The baseline was a clean checkout of `84d208327fc8`. Tests used disposable output folders and isolated editor profiles.
 
 [Editor capture](samples/starforge-mac.png) · [Compare](samples/compare.png) · [Focus](samples/focus.png) · [Build and test commands](../ARCHITECTURE.md#commands)

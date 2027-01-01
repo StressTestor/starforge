@@ -2,6 +2,10 @@
 
 The first test for this build is simple. Pick a frame the scorer dislikes, change its light, export it, quit, and get the same frame back. That path now has a [packaged editor test](StarforgeLab/Tests/StudioTests.swift).
 
+## in the 7.2 source build
+
+**Keep one part, try the rest.** Lock a camera, find a better sky, branch from a take and return to its siblings. [Variation tests](StarforgeLab/Tests/VariationTests.swift) cover each combination of locks, undo, branching and opening old work. [Cinema tests](tests/test_cinema.py) exercise forms, layer seeds, motion and file replay across nine scenes.
+
 ## in 7.1.0
 
 | priority | what changed | how to check |
@@ -23,6 +27,6 @@ The first test for this build is simple. Pick a frame the scorer dislikes, chang
 
 - Keep saved recipes reproducible. Preserve the Classic RNG sequence and keep references from previous versions for comparison.
 - Keep the original CPU path usable on non-Mac systems. Keep render and curation independent.
-- A new subject needs an independent seed stream, finite output, motion and loop closure checks. A flaring magnetar is a natural extension of the pulsar.
+- A new subject needs an independent seed stream, finite output, motion and loop closure checks.
 - A flythrough or merger needs a real beginning and end. Treat that as a separate film mode if it ever earns its place. Two-center lensing is a research project of its own.
 - Consider a learned curator only after it demonstrably helps people find a keeper. Local deterministic ranking stays available.

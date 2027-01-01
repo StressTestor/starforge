@@ -1,5 +1,13 @@
 # changelog
 
+## 7.2.0 (unreleased)
+
+- Pick **More like this** to try eight takes while keeping the original in reach. Lock the camera, subject, sky, colors or motion independently. Pick a take to branch from it or go back to a previous set.
+- Five new Cinema scenes cover a ringed planet, two stars exchanging matter, a torn supernova shell, a comet and a solar eclipse. Featured has nine editable starting points. Each uses your canvas size and loop length.
+- Last Light has six disk shapes and a disk opening control. Every scene has a second form or more. Try a different sky, add meteors or reverse playback on the current frame.
+- Copy and paste a full recipe, including separate layer seeds. Version 2 files keep those settings through search, export and replay. The editor can read the 7.1 library and saves its changes separately.
+- The Mac canvas switches rendering budgets while you interact. Pausing restores the native canvas. Each Metal pipeline handles one scene. [Local results](docs/verification.md#72-source-build) include render timings, playback samples and limits.
+
 ## v7.1.0 - 2026-12-31
 
 - The [Apple silicon download](https://github.com/StressTestor/starforge/releases/tag/v7.1.0) includes its own Python runtime and H.264 encoder. PNG, GIF and MP4 work offline without a separate install. WebM still needs FFmpeg.

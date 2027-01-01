@@ -26,12 +26,27 @@ The app is signed with a Developer ID and notarized by Apple. The ZIP includes t
 1. Pick a scene from the strip. Drag the image to move it. The five swatches change the light while the seed and camera stay put.
 2. Press **Space** to play. Scrub to a frame or step with **,** and **.**. Press **F** for a [larger view](docs/samples/focus.png) and **Esc** to bring the controls back.
 3. Save a composition with **⌘S**. Set it as reference A with **⇧⌘A**, try a new palette, then press **⌘2**. Click anywhere on the image to move the divider there, or drag it yourself. **Swap** makes A editable. **⌘Z** puts both sides back.
-4. Try **Variations** for four more seeds. **⌘B** runs a wider search. Review the shortlist or every pick. Your canvas stays put until you open one.
+4. Try **Variations** in the 7.1 download or **More like this** in the source build. **⌘B** runs a wider search. Review the shortlist or every pick. Your canvas stays put until you open one.
 5. Press **⌘E** to export the current frame or start a loop there. You can keep editing while it renders. The export uses the settings you started it with.
 
 ![One black hole with a warm and a cold palette in Compare](docs/samples/compare.png)
 
 **⌘1** returns to Canvas, **⌘3** opens Library, and **⌘/** lists shortcuts. Click a slider’s value to reset just that control. The dice button deliberately rolls a new seed. Each scene remembers its own seed, palette and camera.
+
+## in the 7.2 source build
+
+The download above is still 7.1.0. [Build the Mac app](#building-the-mac-app) to try the new scenes.
+
+![Nine editable Starforge frames including a ringed planet, a binary system, a supernova remnant, a comet and an eclipse](docs/samples/featured.jpg)
+
+Try **Featured → Cassini**. Say you like the rings, but want a different sky. Open **Locks**, keep **Camera**, **Subject**, **Colors** and **Motion** locked, and leave **Sky** open. Press **⌘G** to see the original alongside eight takes. **⇧⌘G** opens the bigger grid.
+
+For a phone wallpaper, set the canvas to **9:16** before picking a Featured shot. Each has a second composition for portrait. Resizing an existing shot keeps the camera where you put it.
+
+- Pick **Subtle**, **Explore** or **Wild**. Choose a take and press **⌘G** again to branch from it. The back arrow revisits a batch without changing the canvas. **⌘2** compares a take with its parent unless you set a reference.
+- Camera and Motion start locked. The dice and typed seeds change unlocked camera, subject and sky seeds. The shuffle button beside Meteors changes only the sky. Direct controls still work on locked layers.
+- **⇧⌘C** copies the full recipe. **⇧⌘V** opens it. A seed alone can’t tell you which camera or sky you kept. **⌘O** opens a saved recipe or lets you browse a file with multiple picks.
+- In **Last Light**, change **Form** and drag **Disk opening**. The [six black hole forms](docs/samples/black-hole-forms.jpg) use the same seed, palette and framing in this comparison. The reverse button changes direction at the current frame.
 
 ## where the files go
 
@@ -52,12 +67,19 @@ GIF and All formats can make smaller loops while keeping the full PNG. The Mac d
 
 **Cinema** is the live Mac canvas. The window and exported frames use the same Metal shader. A seed controls structure separately from the palette. The starting seed is `260613`.
 
-| scene | starting palette | subject |
-| --- | --- | --- |
-| Last Light | Event Horizon | `black-hole` |
-| Blue Hour | Cold Singularity | `neutron-star` |
-| Afterglow | Cold Singularity | `lensed-galaxy` |
-| Elsewhere | Deep Field | `wormhole` |
+Every scene has an `original` form. The last five scenes and the additional forms require the 7.2 source build.
+
+| scene | starting palette | subject | other forms |
+| --- | --- | --- | --- |
+| Last Light | Event Horizon | `black-hole` | `edge-on`, `open-disk`, `cinders`, `warped`, `jets` |
+| Blue Hour | Cold Singularity | `neutron-star` | `magnetar` |
+| Afterglow | Cold Singularity | `lensed-galaxy` | `arcs` |
+| Elsewhere | Deep Field | `wormhole` | `twin` |
+| Rings | Event Horizon | `ringed-planet` | `steep` |
+| Siphon | Event Horizon | `binary-stars` | `surge` |
+| Veil | Event Horizon | `supernova-remnant` | `torn` |
+| Perihelion | Event Horizon | `comet` | `split` |
+| Totality | Event Horizon | `eclipse` | `annular` |
 
 **Classic** is the original NumPy and Pillow renderer. It remains the default for the Python CLI. Choose **File → Classic Render** on Mac for its typeset posters, clean stills, loops and batch searches. Its palette participates in geometry and it has its own camera. Use the CLI for Classic recipe replay.
 
@@ -80,7 +102,7 @@ The project targets macOS 14 or later with a Metal-capable GPU and Swift 6. From
 open dist/StarforgeLab.app
 ```
 
-The default build is release. `--build-only` skips launch. `--verify` launches a temporary profile and waits for a drawable callback. The builder refuses to replace an unrecognized or running app. It does not install anything.
+The default build is release. `--build-only` skips launch. `--verify` uses a temporary profile and checks the first presented frame. When the display is asleep or the window is completely covered, it reports GPU completion separately. The builder refuses to replace an unrecognized or running app. It does not install anything.
 
 A checkout build without the private runtime needs `python3` with the pinned dependencies available to the app. For a portable build, [prepare the optional runtime](StarforgeLab/Resources/README.md) before building. The runtime and wheels are local build artifacts. The local build script leaves Developer ID signing and notarization to the distributor.
 
@@ -97,6 +119,11 @@ swift build -c release --product StarforgeMetal
 starforge --output blue-hour --look cinema --subject neutron-star \
   --preset cold-singularity --seed 260613 --width 1920 --height 1080 \
   --frames 240 --fps 60 --movie
+
+# Keep the camera, change the sky and turn the rings toward us.
+starforge --output rings --look cinema --subject ringed-planet --form steep \
+  --preset event-horizon --camera-seed 260613 --sky-seed 98144 --sky nebula \
+  --meteors --amount -0.1 --width 1920 --height 1080 --still
 
 # Review 20 candidates and keep the top six on the contact sheet.
 starforge --output choices --look cinema --width 1920 --height 1080 \
@@ -116,11 +143,14 @@ A standalone Python wheel contains the Classic engine. For Cinema outside a chec
 | `--seed`, `--subject`, `--preset` | choose the structure, scene and palette. The other palette names are `neon-collapse` and `solar-wound`. |
 | `--width`, `--height`, `--supersample` | 64–5000 pixels per side, with a maximum internal side of 5000. The still can sample at 1×, 2× or 3×. |
 | `--look cinema` | enables `--zoom`, `--angle`, `--pan-x`, `--pan-y`, `--phase`, `--exposure` and `--glow`. Phase runs from 0 to 1. |
+| `--form`, `--amount` | choose a form from the Cinema table and adjust the scene’s main control from −1 to 1. |
+| `--sky`, `--meteors`, `--reverse` | choose `original`, `nebula`, `aurora` or `star-river`. Add meteors or reverse the loop. `--no-meteors` and `--no-reverse` turn them off during replay. |
+| `--camera-seed`, `--subject-seed`, `--sky-seed` | override individual Cinema layers. Each follows `--seed` unless you supply an override. |
 | `--still`, `--movie`, `--gif`, `--video` | choose one. GIF is the CLI default. `--video` adds both movies when FFmpeg is present and records any skip. |
 | `--frames`, `--fps` | duration is frames divided by fps. Classic accepts 2–180 frames, Cinema 2–360. GIF accepts up to 50 fps and MP4 alone up to 60. |
 | `--scale-preview` | keeps the PNG full-size. Loops fit a 960-pixel long edge in Cinema or 900 in Classic, subject to the minimum short edge. |
 | `--seed-gallery` | compare seeds for the requested subject and preset. A simultaneous batch picks the final poster. |
-| `--batch`, `--top-k`, `--cross-subject` | sample seeds and palettes. Cross-subject cycles four subjects per palette. |
+| `--batch`, `--top-k`, `--cross-subject` | sample seeds and palettes. Cross-subject cycles nine Cinema scenes or four Classic subjects per palette, using each scene’s original form. |
 | `--curator studio` | scores a clear subject and visible detail. `heuristic` favors tonal contrast. |
 | `--studio` | ranks within subjects and exports the full interactive review. Without it, batch order follows the raw score. |
 | `--recipe`, `--pick` | start from one frame. Pick numbers start at 1. Additional CLI options override the saved defaults. |
