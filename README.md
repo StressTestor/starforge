@@ -1,41 +1,43 @@
 # starforge
 
-Found a black hole you like? Try it in blue. The disk, the stars and the camera stay put.
+Keep the planet. Try a different sky.
 
-[**Download Starforge 7.1.0 for Mac**](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-7.1.0-macOS-arm64.zip) · [60-second demo](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Demo-Compact.mp4) · [Two-minute walkthrough](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Walkthrough.mp4)
+[**Download Starforge 7.2.0 for Mac**](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2.0-macOS-arm64.zip) · [Watch the 48-second trailer](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2-More.mp4) · [4K](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2-More-4K.mp4) · [Vertical](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2-More-Vertical.mp4)
 
-<a href="https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Demo-Compact.mp4">
+<a href="https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2-More.mp4">
   <picture>
-    <source media="(prefers-reduced-motion: no-preference)" srcset="docs/samples/starforge-demo.webp">
-    <img src="docs/samples/starforge-cover.jpg" width="100%" alt="Starforge demo. A black hole opens in the Mac editor, changes from gold to blue and appears in a split comparison.">
+    <source media="(prefers-reduced-motion: no-preference)" srcset="docs/samples/more.webp">
+    <img src="docs/samples/more.jpg" width="100%" alt="Watch More, the Starforge 7.2 trailer. Five new space scenes, from the rings of a planet to a solar eclipse.">
   </picture>
 </a>
 
-Starforge draws black holes, [neutron stars](docs/samples/starforge-mac.png), lensed galaxies and wormholes on your Mac. Metal computes the image in real time using lensing math and a repeatable seed. Save the recipe and you can come back to the same frame. Everything runs locally.
+Starforge is a space art studio for Mac. Metal computes every Cinema frame locally from a recipe. The black holes use lensing math. All six black holes at 0:32 in the trailer use seed `260613`. Change the shape of the disk, keep the stars in place and save the recipe to get back to that frame.
+
+**Try a shot from the trailer.** [Download the 59 recipes](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2-Recipes.zip), unzip them and press **⌘O** in Starforge. Open `Editor/00-Cassini.json`. Lock **Camera**, **Subject** and **Motion**, leave **Sky** and **Colors** open, then press **⌘G** and choose **Wild**. Pick **Take 2** for the shot at 0:28. The widescreen and portrait folders contain the clean scenes before the titles and camera moves.
 
 ## get the Mac app
 
-The [Mac ZIP](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-7.1.0-macOS-arm64.zip) runs on **Apple silicon (M1 or later) with macOS 14 or newer**. Unzip it, drag `Starforge.app` into Applications and open it. You can export PNG, GIF and MP4 without installing anything else.
+The [Mac ZIP](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2.0-macOS-arm64.zip) runs on **Apple silicon (M1 or later) with macOS 14 or newer**. Unzip it, drag `Starforge.app` into Applications and open it. You can export PNG, GIF and MP4 without installing anything else.
 
-The app is signed with a Developer ID and notarized by Apple. The ZIP includes the notarization ticket.
+The app is signed with a Developer ID and notarized by Apple. The ticket is stapled to the app. Upgrading from 7.1? Your saved work opens in 7.2, which writes to separate library files.
 
-[Release notes](https://github.com/StressTestor/starforge/releases/tag/v7.1.0) · [SHA-256 checksums](https://github.com/StressTestor/starforge/releases/download/v7.1.0/SHA256SUMS.txt) · [Full-quality demo](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Demo.mp4)
+[Release notes](https://github.com/StressTestor/starforge/releases/tag/v7.2.0) · [SHA-256 checksums](https://github.com/StressTestor/starforge/releases/download/v7.2.0/SHA256SUMS.txt) · [Trailer captions](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2-More.en.srt)
 
 ## the first minute
 
 1. Pick a scene from the strip. Drag the image to move it. The five swatches change the light while the seed and camera stay put.
 2. Press **Space** to play. Scrub to a frame or step with **,** and **.**. Press **F** for a [larger view](docs/samples/focus.png) and **Esc** to bring the controls back.
 3. Save a composition with **⌘S**. Set it as reference A with **⇧⌘A**, try a new palette, then press **⌘2**. Click anywhere on the image to move the divider there, or drag it yourself. **Swap** makes A editable. **⌘Z** puts both sides back.
-4. Try **Variations** in the 7.1 download or **More like this** in the source build. **⌘B** runs a wider search. Review the shortlist or every pick. Your canvas stays put until you open one.
+4. Use **More like this** (**⌘G**) for eight new takes. **⌘B** runs a wider search. Review the shortlist or every pick. Your canvas stays put until you open one.
 5. Press **⌘E** to export the current frame or start a loop there. You can keep editing while it renders. The export uses the settings you started it with.
 
 ![One black hole with a warm and a cold palette in Compare](docs/samples/compare.png)
 
 **⌘1** returns to Canvas, **⌘3** opens Library, and **⌘/** lists shortcuts. Click a slider’s value to reset just that control. The dice button deliberately rolls a new seed. Each scene remembers its own seed, palette and camera.
 
-## in the 7.2 source build
+## what’s new in 7.2
 
-The download above is still 7.1.0. [Build the Mac app](#building-the-mac-app) to try the new scenes.
+Five new scenes bring the total to nine. In **Featured**, start with a ringed planet, a pair of stars trading matter, the remains of a supernova, a comet or an eclipse.
 
 ![Nine editable Starforge frames including a ringed planet, a binary system, a supernova remnant, a comet and an eclipse](docs/samples/featured.jpg)
 
@@ -67,7 +69,7 @@ GIF and All formats can make smaller loops while keeping the full PNG. The Mac d
 
 **Cinema** is the live Mac canvas. The window and exported frames use the same Metal shader. A seed controls structure separately from the palette. The starting seed is `260613`.
 
-Every scene has an `original` form. The last five scenes and the additional forms require the 7.2 source build.
+There are 22 forms across nine scenes. Each has an `original` form plus the alternatives below.
 
 | scene | starting palette | subject | other forms |
 | --- | --- | --- | --- |

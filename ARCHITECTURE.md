@@ -64,7 +64,8 @@ script/                               build_and_run.sh, bundle.py and draw_icon.
 scripts/                              optional runtime preparation and parity runner
 tests/                                Python regression suites and reference data
 tools/                                output inspection and golden pixel maintenance
-docs/                                 verification, editor captures, demo excerpt and still cover
+docs/                                 verification, editor captures and trailer previews
+  samples/more.webp, more.jpg         7.2 trailer loop and reduced-motion cover in the README
   samples/featured.jpg, black-hole-forms.jpg
                                       contact sheets from real Cinema frames
 .github/workflows/ci.yml              Linux packaging and macOS checks
@@ -147,7 +148,7 @@ The persistence actor uses atomic file writes. A failed load disables writes to 
 
 Local SwiftPM builds stage `dist/StarforgeLab.app`. The builder copies the current Python package and Metal library together, uses existing runtime resources when available, and creates the icon locally. It compiles the Python launcher for the app’s minimum macOS version. It seals the complete staged bundle with an ad hoc signature and runs `codesign --verify --deep --strict` before replacing a local build. This requires no Apple account. It refuses unknown or active builds and restores the previous local bundle on launch verification failure. It does not install the app.
 
-GitHub Releases hosts the Apple silicon ZIP, SHA-256 checksums, demo and walkthrough. The app includes its Python runtime. Xcode signs it with a Developer ID and submits it to Apple for notarization. The ticket is stapled to the app before creating the ZIP and its checksum. The source tree contains only a short animated excerpt, a static cover and sample stills. Signing and publication happen separately from CI.
+GitHub Releases hosts the Apple silicon ZIP, SHA-256 checksums, trailer in three sizes, captions and editable recipes. The 7.1 release retains the earlier demo and walkthrough. The app includes its Python runtime. The release build signs the nested binaries and app with a Developer ID, hardened runtime and secure timestamps. Xcode submits the archive to Apple for notarization. The ticket is stapled to the app before creating the ZIP. Check the extracted ZIP with `codesign`, `stapler`, `syspolicy_check` and Gatekeeper. Signing and publication happen separately from CI.
 
 GitHub Actions defines an Ubuntu job for the editable install, tests, FFmpeg, smoke render and wheel run outside the checkout. Its macOS job runs the Python suite plus Swift build, tests and manifest checks. Device-dependent Metal tests require a local Mac with a GPU.
 
@@ -180,4 +181,4 @@ STARFORGE_TEST_METAL=1 python -m pytest -q -rs -p no:cacheprovider
 python tools/inspect_outputs.py path/to/export
 ```
 
-Last updated 2026-12-31.
+Last updated 2027-01-01.

@@ -2,7 +2,7 @@
 
 The first test for this build is simple. Pick a frame the scorer dislikes, change its light, export it, quit, and get the same frame back. That path now has a [packaged editor test](StarforgeLab/Tests/StudioTests.swift).
 
-## in the 7.2 source build
+## in 7.2.0
 
 **Keep one part, try the rest.** Lock a camera, find a better sky, branch from a take and return to its siblings. [Variation tests](StarforgeLab/Tests/VariationTests.swift) cover each combination of locks, undo, branching and opening old work. [Cinema tests](tests/test_cinema.py) exercise forms, layer seeds, motion and file replay across nine scenes.
 

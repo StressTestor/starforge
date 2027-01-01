@@ -1,14 +1,25 @@
 # starforge on the Mac
 
-## 7.2 source build
+## 7.2.0 download checks
 
-The expansion starts at `5bff5db` (7.1.0). These are local checks on one M5 Mac with 16 GiB and macOS 27.0.1. The public download and the tests further down are for 7.1.0. The new frames in [Featured](samples/featured.jpg) and the [six black holes](samples/black-hole-forms.jpg) came from the Cinema renderer.
+[Mac ZIP and checksums](https://github.com/StressTestor/starforge/releases/tag/v7.2.0) · [Trailer recipes](https://github.com/StressTestor/starforge/releases/download/v7.2.0/Starforge-7.2-Recipes.zip)
+
+Tested the release ZIP on one Apple M5 Mac running macOS 27.0.1. The deployment target is macOS 14. Testing on the oldest supported hardware and OS is still open.
+
+- Unzipped the archive into a clean folder. Its files and symlinks matched Xcode’s notarized export. All 138 arm64 binaries passed Developer ID, hardened runtime and timestamp checks. The stapled ticket validated. Gatekeeper reported `Notarized Developer ID`.
+- Ran the 29 Swift tests with the packaged worker. The opening canvas presented a drawable, with a callback 29.79 ms after submission. That measures a frame, excluding startup. The separate renderer checks matched preview and PNG pixels, checked both sides of the comparison divider and all nine loops and cancelled an active render in 786 ms.
+- With only system commands on the worker’s search path, exported a four-second 1920 × 1080 H.264 movie (240 frames at 60 fps) and a two-second 640 × 360 GIF (48 frames). Opening the movie manifest produced a byte-identical PNG poster.
+- Decoded, re-encoded and rendered all 59 trailer recipes at their saved sizes. The app’s variation code reproduced the eight Cassini takes with Camera, Subject and Motion locked and **Wild** selected. The three 48-second trailer cuts each decoded to 2,880 frames with no timestamp gaps. AVPlayer reported no playback stalls on this machine.
+
+## 7.2 development checks
+
+The expansion starts at `5bff5db` (7.1.0). These are local checks on one M5 Mac with 16 GiB and macOS 27.0.1. The new frames in [Featured](samples/featured.jpg) and the [six black holes](samples/black-hole-forms.jpg) came from the Cinema renderer.
 
 The local build passed 195 Python tests and 29 Swift tests. `StarforgeLabChecks` checked the preview against the exported pixels, the comparison divider and all nine loops. Its mid-frame cancellation check took 784 ms in one run and 2,057 ms during trailer encoding. `StarforgeLabParity` matched the selected genome and poster.
 
 With the window visible, `./script/build_and_run.sh --verify` reported a first drawable callback 30.50 ms after submission. This excludes launch and shader compilation. The later check with the display asleep reported GPU completion only.
 
-The executable initially had a linker signature with no resource seal. The staged app failed `codesign --verify --deep --strict`. Signing the assembled local bundle ad hoc made that check pass. A test alters one resource in a temporary build and checks that validation fails. The 7.2 build is for local development. Apple notarization applies to the 7.1.0 download.
+The executable initially had a linker signature with no resource seal. The staged app failed `codesign --verify --deep --strict`. Signing the assembled local bundle ad hoc made that check pass. A test alters one resource in a temporary build and checks that validation fails. That signature is for local builds. The release uses Developer ID signing and Apple notarization.
 
 ### how much work each frame takes
 
@@ -66,7 +77,7 @@ The median of the samples’ p95 frame intervals went from 33.33 to 16.67 ms in 
 
 Local check on 2026-12-31. Apple M5, 16 GiB, arm64, macOS 27.0.1, Swift 6.4.4, NumPy 2.4.2, Pillow 12.1.0 and FFmpeg 9.0.2. The baseline was a clean checkout of `84d208327fc8`. Tests used disposable output folders and isolated editor profiles.
 
-[Editor capture](samples/starforge-mac.png) · [Compare](samples/compare.png) · [Focus](samples/focus.png) · [Build and test commands](../ARCHITECTURE.md#commands)
+[7.1 demo](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Demo-Compact.mp4) · [7.1 walkthrough](https://github.com/StressTestor/starforge/releases/download/v7.1.0/Starforge-Walkthrough.mp4) · [Editor capture](samples/starforge-mac.png) · [Compare](samples/compare.png) · [Focus](samples/focus.png) · [Build and test commands](../ARCHITECTURE.md#commands)
 
 ## what broke
 
