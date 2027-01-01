@@ -5,7 +5,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from starforge.config import ArtDirection
+from starforge.config import ArtDirection, CINEMA_SUBJECTS, SceneLayers
 from starforge.genome import SUBJECT_NAMES
 from starforge.presets import PRESET_NAMES
 
@@ -14,8 +14,11 @@ SETTINGS = ("width", "height", "frames", "fps", "supersample", "format", "clean"
 
 
 def pin_settings(manifest: dict) -> dict:
-    return {"project": "starforge-pins", "recipe_version": 1,
-            **{name: manifest[name] for name in SETTINGS}}
+    settings = {"project": "starforge-pins", "recipe_version": manifest.get("recipe_version", 1),
+                **{name: manifest[name] for name in SETTINGS}}
+    if "layers" in manifest:
+        settings["layers"] = manifest["layers"]
+    return settings
 
 
 def _candidate(rows: list, index: int | None) -> dict:
@@ -38,7 +41,7 @@ def read_recipe(path: Path, pick: int | None = None) -> dict:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, RecursionError) as exc:
         raise ValueError("Invalid Starforge JSON.") from exc
-    if not isinstance(doc, dict) or doc.get("recipe_version", 1) != 1:
+    if not isinstance(doc, dict) or type(doc.get("recipe_version", 1)) is not int or doc.get("recipe_version", 1) not in (1, 2):
         raise ValueError("Unsupported Starforge document.")
     if doc.get("project") == "starforge-lab":
         if pick is None:
@@ -57,7 +60,8 @@ def read_recipe(path: Path, pick: int | None = None) -> dict:
         raise ValueError("Expected a Starforge manifest or Studio pins.")
 
     result = {name: chosen.get(name) for name in ("subject", "seed", "preset")}
-    if result["subject"] not in SUBJECT_NAMES or result["preset"] not in PRESET_NAMES:
+    extended = doc.get("recipe_version") == 2
+    if result["subject"] not in (CINEMA_SUBJECTS if extended else SUBJECT_NAMES) or result["preset"] not in PRESET_NAMES:
         raise ValueError("Unknown subject or palette.")
     for name in ("width", "height", "frames", "fps", "supersample"):
         result[name] = doc.get(name, {"fps": 24, "supersample": 1}.get(name))
@@ -76,4 +80,14 @@ def read_recipe(path: Path, pick: int | None = None) -> dict:
             or any(type(value) not in (int, float) for key, value in art.items() if key != "look")):
         raise ValueError("Invalid camera or lighting settings.")
     result.update(asdict(ArtDirection(**art)))
+    if extended:
+        fields = doc.get("layers")
+        if (result["look"] != "cinema" or not isinstance(fields, dict)
+                or not {"form", "amount", "sky", "meteors", "reverse"} <= fields.keys() <= asdict(SceneLayers()).keys()):
+            raise ValueError("Expected Cinema layer settings.")
+        layers = SceneLayers(**fields)
+        layers.validate(result["subject"])
+        result.update(asdict(layers))
+    elif "layers" in doc:
+        raise ValueError("Layers require recipe version 2.")
     return result

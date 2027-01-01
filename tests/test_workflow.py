@@ -54,6 +54,7 @@ def test_rollback_after_failed_export(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("extra", [
     ["--seed", "-1"], ["--batch", "-2"], ["--studio"], ["--cross-subject"],
+    ["--look", "cinema", "--batch", "9", "--cross-subject", "--form", "unknown"],
     ["--top-k", "3"], ["--height", "2200", "--supersample", "3"],
 ])
 def test_bad_inputs_do_not_start(tmp_path, extra):
@@ -435,3 +436,57 @@ def test_cancelling_large_sweep_drops_the_pending_work(tmp_path):
         assert worker.wait(timeout=6) != 0
     assert "Scoring 1 of 128" in line
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("bad", [
+    {"camera_seed": True}, {"sky_seed": -1}, {"subject_seed": 2**53},
+    {"sky": "missing"}, {"form": "twin"}, {"amount": True}, {"amount": -1.01},
+    {"amount": float("nan")}, {"reverse": "yes"}, {"meteors": 1}, {"unexpected": 0},
+])
+def test_invalid_layer_settings_fail_before_creating_an_export(tmp_path, bad):
+    from dataclasses import asdict
+    from starforge.config import ArtDirection, SceneLayers
+
+    doc = {"project": "starforge-pins", "recipe_version": 2, "width": 192, "height": 108,
+           "frames": 48, "fps": 24, "format": "still", "art": asdict(ArtDirection(look="cinema")),
+           "layers": {**asdict(SceneLayers()), **bad},
+           "pins": [{"seed": 12, "subject": "ringed-planet", "preset": "event-horizon"}]}
+    file = tmp_path / "bad.json"
+    file.write_text(json.dumps(doc))
+    out = tmp_path / "export"
+    with pytest.raises(SystemExit):
+        main(["--recipe", str(file), "--output", str(out)])
+    assert not out.exists()
+
+
+def test_classic_scope_and_layered_pin_compatibility(tmp_path):
+    from dataclasses import asdict
+    from starforge.config import ArtDirection, SceneLayers
+    from starforge.recipes import read_recipe
+
+    frame = {"project": "starforge-pins", "recipe_version": 2, "width": 192, "height": 108,
+             "frames": 48, "fps": 24, "format": "still", "art": asdict(ArtDirection(look="cinema")),
+             "layers": {"form": "jets", "sky": "nebula", "meteors": False, "amount": .4, "reverse": True},
+             "pins": [{"seed": 4567, "subject": "black-hole", "preset": "neon-collapse"}]}
+    file = tmp_path / "pin.json"
+    file.write_text(json.dumps(frame))
+    valid = read_recipe(file)
+    assert valid["form"] == "jets" and valid["camera_seed"] is None
+    for override in [{"recipe_version": 1}, {"layers": None}, {"art": asdict(ArtDirection())}]:
+        file.write_text(json.dumps({**frame, **override}))
+        with pytest.raises(ValueError):
+            read_recipe(file)
+    with pytest.raises(ValueError):
+        RenderConfig(subject="binary-stars")
+    with pytest.raises(ValueError):
+        RenderConfig(layers=SceneLayers(sky="nebula"))
+
+
+def test_incompatible_metal_library_cannot_silently_drop_layers(monkeypatch):
+    from starforge import cinema
+    from starforge.config import ArtDirection, SceneLayers
+
+    monkeypatch.setattr(cinema, "_library", lambda: object())
+    config = RenderConfig(art=ArtDirection(look="cinema"), layers=SceneLayers(form="jets"))
+    with pytest.raises(RuntimeError, match="new Cinema renderer"):
+        cinema.CinemaRenderer(config)

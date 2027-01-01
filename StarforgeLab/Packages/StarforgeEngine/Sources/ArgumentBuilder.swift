@@ -35,6 +35,14 @@ public enum ArgumentBuilder {
         arguments.append("--progress")
         if let fps = request.fps { arguments += ["--fps", "\(fps)"] }
         if request.clean == true { arguments.append("--clean") }
+        if let layers = request.layers {
+            arguments += ["--form", layers.form.rawValue, "--amount=\(layers.amount)", "--sky", layers.sky.rawValue]
+            if layers.meteors { arguments.append("--meteors") }
+            if layers.reverse { arguments.append("--reverse") }
+            if let seed = layers.cameraSeed { arguments += ["--camera-seed", String(seed)] }
+            if let seed = layers.subjectSeed { arguments += ["--subject-seed", String(seed)] }
+            if let seed = layers.skySeed { arguments += ["--sky-seed", String(seed)] }
+        }
         if let art = request.art {
             // Tiny negative adjustments can be formatted as -1e-05. Bind them to the
             // flag so the CLI cannot mistake the leading minus for another option.

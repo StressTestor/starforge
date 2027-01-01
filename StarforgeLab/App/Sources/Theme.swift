@@ -142,9 +142,13 @@ extension View {
     // Preserve the inspector and loaded thumbnails across Focus changes. They
     // should take no room or input while the canvas occupies the whole window.
     func collapseForFocus(_ hidden: Bool, axis: Axis) -> some View {
-        frame(width: hidden && axis == .horizontal ? 0 : nil,
-              height: hidden && axis == .vertical ? 0 : nil)
+        // Keep the contents at their usual size. Collapsing the outer frame
+        // avoids relaying out every picker and slider at zero width.
+        fixedSize(horizontal: axis == .horizontal, vertical: axis == .vertical)
+            .frame(width: hidden && axis == .horizontal ? 0 : nil,
+                   height: hidden && axis == .vertical ? 0 : nil)
             .opacity(hidden ? 0 : 1)
+            // Keep hidden controls out of the key loop as well as hit testing.
             .disabled(hidden)
             .allowsHitTesting(!hidden)
             .accessibilityHidden(hidden)

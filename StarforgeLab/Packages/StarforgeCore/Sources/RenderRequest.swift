@@ -15,6 +15,13 @@ public enum Subject: String, CaseIterable, Codable, Sendable {
     case lensedGalaxy = "lensed-galaxy"
     case neutronStar = "neutron-star"
     case wormhole
+    case ringedPlanet = "ringed-planet"
+    case binaryStars = "binary-stars"
+    case supernova = "supernova-remnant"
+    case comet
+    case eclipse
+
+    public static let classic: [Subject] = [.blackHole, .lensedGalaxy, .neutronStar, .wormhole]
 
     public static let allNames = allCases.map(\.rawValue)
 }
@@ -43,6 +50,7 @@ public struct RenderRequest: Codable, Sendable, Hashable {
     public var scalePreview: Bool
     public var curator: String
     public var art: ArtDirection?
+    public var layers: SceneLayers?
     public var fps: Int?
     public var format: ExportKind?
     public var clean: Bool?
@@ -112,7 +120,10 @@ public struct RenderRequest: Codable, Sendable, Hashable {
         try Self.require((0...batch).contains(topK), "Top K must fit in the batch.")
         try Self.require(batch > 0 || !(crossSubject || studio), "Choose a batch size to explore the Studio.")
         try Self.require(Preset.allNames.contains(preset), "unknown preset: \(preset)")
-        try Self.require(Subject.allNames.contains(subject), "unknown subject: \(subject)")
+        guard let scene = Subject(rawValue: subject) else { throw ValidationError("Unknown subject: \(subject)") }
+        try Self.require(art?.look == "cinema" || (Subject.classic.contains(scene) && layers == nil),
+                         "This composition needs the Cinema renderer.")
+        try Self.require(layers?.isValid(for: scene) != false, "Incompatible scene settings.")
         try Self.require(Curator.allNames.contains(curator), "unknown curator: \(curator)")
         return self
     }

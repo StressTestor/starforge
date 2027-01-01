@@ -68,7 +68,9 @@ struct Stage: View, Animatable {
                     let position = size.width * comparison.split
                     if size.height >= 90 {
                         ComparisonLabels(left: studio.comparison.recipe.preset, right: studio.current.recipe.preset,
-                                         width: size.width, divider: position)
+                                         width: size.width, divider: position,
+                                         leftName: studio.comparison.recipe.caption,
+                                         rightName: studio.current.recipe.caption)
                             .padding(.top, 13).frame(maxHeight: .infinity, alignment: .top)
                     }
                     Color.clear.frame(width: 32, height: 32)
@@ -125,22 +127,24 @@ struct ComparisonLabels: View {
     let right: Preset
     let width: CGFloat
     let divider: CGFloat
+    var leftName: String?
+    var rightName: String?
 
     var body: some View {
         HStack(spacing: 0) {
-            badge("A", left).frame(width: divider, alignment: .leading)
-            badge("B", right).frame(width: width - divider, alignment: .trailing)
+            badge("A", leftName ?? left.name).frame(width: divider, alignment: .leading)
+            badge("B", rightName ?? right.name).frame(width: width - divider, alignment: .trailing)
         }
         .font(.system(size: 12, weight: .medium))
         .allowsHitTesting(false)
     }
 
-    private func badge(_ label: String, _ preset: Preset) -> some View {
+    private func badge(_ label: String, _ name: String) -> some View {
         let letter = Text(label).fontWeight(.bold).foregroundStyle(Color.ember)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 7) {
                 letter
-                Text(preset.name)
+                Text(name)
             }
             .fixedSize().padding(.horizontal, 10).frame(height: 27)
             .background(.black.opacity(0.64), in: Capsule())
@@ -148,7 +152,7 @@ struct ComparisonLabels: View {
             letter.frame(width: 27, height: 27)
                 .background(.black.opacity(0.64), in: Circle())
                 .padding(.horizontal, 10)
-                .accessibilityLabel(label + " " + preset.name)
+                .accessibilityLabel(label + " " + name)
             Color.clear.frame(width: 0, height: 0)
         }
     }
@@ -167,7 +171,7 @@ struct ComparisonBar: View {
                 if !studio.library.pins.isEmpty {
                     Divider()
                     ForEach(studio.library.pins, id: \.self) { pinned in
-                        Button("\(pinned.recipe.subject.name) · \(pinned.recipe.preset.name) · \(String(pinned.recipe.seed))") {
+                        Button("\(pinned.recipe.caption) · \(String(pinned.recipe.seed))") {
                             studio.setReference(pinned)
                         }
                     }
@@ -178,7 +182,7 @@ struct ComparisonBar: View {
                 }
             } label: {
                 Text(studio.comparison.recipe.subject.name + " · " + String(studio.comparison.recipe.seed))
-            }.fixedSize()
+            }.lineLimit(1).truncationMode(.middle).frame(maxWidth: 252, alignment: .leading)
             Spacer()
             Button { studio.swap() } label: {
                 Label("Swap", systemImage: "arrow.left.arrow.right")
@@ -186,7 +190,8 @@ struct ComparisonBar: View {
             Spacer()
             Cap("B")
             Text(studio.current.recipe.subject.name + " · " + String(studio.current.recipe.seed))
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 252, alignment: .trailing)
         }.frame(height: 30)
     }
 }
@@ -206,6 +211,8 @@ struct Transport: View {
                     ScrubBar(fraction: phase, studio: studio)
                 }
             }
+            IconButton("arrow.uturn.left.circle", studio.current.recipe.details.reverse ? "Play forward" : "Reverse loop",
+                       highlighted: studio.current.recipe.details.reverse) { studio.reverseLoop() }
             Menu {
                 ForEach([1, 2, 3, 4, 5, 6], id: \.self) { length in
                     Button("\(length) seconds") {
@@ -219,6 +226,7 @@ struct Transport: View {
             } label: {
                 Label(studio.current.durationLabel, systemImage: "repeat")
             }.menuStyle(.borderlessButton).fixedSize().help("Loop duration")
+            LayerLock(studio: studio, layer: .motion)
             Color.hairline.frame(width: 1, height: 16)
             Menu {
                 ForEach(FrameSize.formats, id: \.self) { size in
@@ -255,7 +263,7 @@ private struct ScrubBar: View {
         }.frame(height: 28)
             .accessibilityElement()
             .accessibilityLabel("Playhead")
-            .accessibilityValue("\(Int(fraction * 100)) percent")
+            .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
             .accessibilityAdjustableAction { studio.step($0 == .increment ? 1 : -1) }
     }
 }

@@ -83,7 +83,7 @@ enum CanvasChecks {
         let restored = try await LibraryStore(root: root).load().0
         try check(restored.pins == [edit] && restored.reference == edit && restored.last(.neutronStar) == edit,
                   "Persist saved compositions and per-subject state")
-        let session = root.appendingPathComponent("Canvas/studio-v1.json")
+        let session = root.appendingPathComponent("Canvas/studio-v2.json")
         let damaged = Data("unrecognized data".utf8)
         try damaged.write(to: session)
         let recovery = LibraryStore(root: root)
@@ -186,6 +186,25 @@ enum CanvasChecks {
         let preview = try renderer.image(shot.recipe, width: shot.size.width, height: shot.size.height)
         let pixels = try rgba(preview)
         try check(try rgba(exported) == pixels, "Metal preview differs from the native PNG")
+        var layered = Composition.opening(.ringedPlanet)
+        layered.size = FrameSize(360, 640)
+        layered.recipe.details.form = .steep
+        layered.recipe.details.sky = .nebula
+        layered.recipe.details.amount = -0.25
+        layered.recipe.details.meteors = true
+        layered.recipe.details.reverse = true
+        layered.recipe.details.cameraSeed = 0
+        layered.recipe.details.subjectSeed = 12_345_678
+        layered.recipe.details.skySeed = SceneRecipe.seeds.upperBound
+        let destination = OutputLayout.freshRenderDirectory(in: root)
+        let result = try await RenderService().render(layered.request(.still), into: destination) { _ in }
+        try check(result.manifest.recipeVersion == 2 && Composition(manifest: result.manifest) == layered,
+                  "A layered frame must survive a real export and reopen")
+        let rendered = destination.appendingPathComponent("starforge_poster.png")
+        guard let image = CGImageSourceCreateWithURL(rendered as CFURL, nil),
+              let png = CGImageSourceCreateImageAtIndex(image, 0, nil) else { throw CheckFailure("Missing layered PNG") }
+        let portrait = try renderer.image(layered.recipe, width: layered.size.width, height: layered.size.height)
+        try check(try rgba(png) == rgba(portrait), "Layered export differs from the portrait canvas")
         let card = try renderer.thumbnail(shot)
         var resized = shot
         resized.size = .landscape
@@ -197,6 +216,7 @@ enum CanvasChecks {
         resized.size = FrameSize(1080, 1920)
         try check(try renderer.thumbnail(resized).height == 480, "A portrait must not reuse landscape pixels")
         try checkComparison(renderer)
+        try checkExportBands(renderer)
         for subject in Subject.allCases {
             var sample = Composition.opening(subject).recipe
             sample.art.phase = 0
@@ -206,7 +226,29 @@ enum CanvasChecks {
             sample.art.phase = 0.5
             try check(try rgba(renderer.image(sample, width: 320, height: 180)) != first, "\(subject) static loop")
         }
-        print("Metal preview and exported PNG match at every pixel. All four subjects animate and loop.")
+        print("Metal preview and exported PNG match at every pixel. All \(Subject.allCases.count) subjects animate and loop.")
+    }
+
+    // Exercise a partial final band, non-square derivatives and the 4K
+    // portrait path that used to monopolize the GPU during playback.
+    private static func checkExportBands(_ renderer: CanvasRenderer) throws {
+        var shot = Composition.opening(.supernova).recipe
+        shot.details.form = .torn
+        shot.details.sky = .nebula
+        shot.details.meteors = true
+        shot.art.angle = 43
+        for (width, height) in [(1943, 1057), (2160, 3840)] {
+            func render(_ yielding: Bool) throws -> Data {
+                var bytes = Data(count: width * height * 4)
+                try bytes.withUnsafeMutableBytes { buffer in
+                    try renderer.pixels(shot, width: width, height: height, phase: 0.37,
+                                        into: buffer.baseAddress!, capacity: buffer.count,
+                                        yieldToPreview: yielding)
+                }
+                return bytes
+            }
+            try check(try render(false) == render(true), "Export bands changed the image at \(width) × \(height)")
+        }
     }
 
     private static func checkComparison(_ renderer: CanvasRenderer) throws {

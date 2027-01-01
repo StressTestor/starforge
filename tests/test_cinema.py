@@ -12,15 +12,14 @@ import pytest
 
 from starforge.cinema import CinemaRenderer
 from starforge.cli import main
-from starforge.config import ArtDirection, RenderConfig
-from starforge.genome import SUBJECT_NAMES
+from starforge.config import ArtDirection, CINEMA_FORMS, CINEMA_SUBJECTS, RenderConfig, SceneLayers
 from starforge.presets import PRESET_NAMES
 from tools.inspect_outputs import main as inspect
 
 pytestmark = pytest.mark.skipif(os.environ.get("STARFORGE_TEST_METAL") != "1", reason="requires a local Metal device")
 
 
-@pytest.mark.parametrize("subject", SUBJECT_NAMES)
+@pytest.mark.parametrize("subject", CINEMA_SUBJECTS)
 def test_palette_never_moves_camera_or_randomizes_structure(subject):
     art = ArtDirection(look="cinema", angle=-14.5, glow=.84, pan_x=.25, pan_y=.17, zoom=1.12, phase=.3)
     base = RenderConfig(width=384, height=216, seed=29581, subject=subject, art=art)
@@ -39,7 +38,7 @@ def test_palette_never_moves_camera_or_randomizes_structure(subject):
     assert other.field_seed != layouts[0]["field_seed"]
 
 
-@pytest.mark.parametrize("subject", SUBJECT_NAMES)
+@pytest.mark.parametrize("subject", CINEMA_SUBJECTS)
 def test_motion_is_periodic_without_a_cut(subject):
     config = RenderConfig(width=320, height=180, frames=48, subject=subject, art=ArtDirection(look="cinema"))
     renderer = CinemaRenderer(config)
@@ -182,3 +181,74 @@ def test_packaged_movie_without_external_tools(tmp_path, monkeypatch, width, hei
     assert incomplete.returncode and b"Incomplete RGB frame" in incomplete.stderr
     assert not (tmp_path / "partial.mp4").exists()
     assert not list(tmp_path.glob(".movie-*"))
+
+
+@pytest.mark.parametrize("subject", CINEMA_SUBJECTS)
+def test_forms_skies_and_independent_seeds_are_rendered(subject):
+    config = RenderConfig(width=320, height=180, subject=subject, art=ArtDirection(look="cinema"))
+    def pixels(**kwargs):
+        return CinemaRenderer(replace(config, layers=SceneLayers(**kwargs))).render_poster().tobytes()
+
+    original = pixels()
+    assert len({original, *(pixels(form=form) for form in CINEMA_FORMS[subject])}) == 1 + len(CINEMA_FORMS[subject])
+    assert len({original, *(pixels(sky=sky) for sky in ("nebula", "aurora", "star-river"))}) == 4
+    assert len({original, pixels(amount=.8), pixels(amount=-.8)}) == 3
+    assert len({original, pixels(camera_seed=33), pixels(subject_seed=0), pixels(sky_seed=11)}) == 4
+    locked = replace(config, seed=58, layers=SceneLayers(camera_seed=config.seed, subject_seed=config.seed,
+                                                        sky_seed=config.seed))
+    assert CinemaRenderer(locked).render_poster().tobytes() == original
+    layer = SceneLayers(form=CINEMA_FORMS[subject][-1], amount=-.52, sky="nebula", reverse=True, meteors=True)
+    r = CinemaRenderer(replace(config, layers=layer))
+    frame = r._frame(.25).tobytes()
+    assert frame == r._frame(1.25).tobytes()
+    forward = CinemaRenderer(replace(config, layers=replace(layer, reverse=False)))
+    assert np.abs(np.asarray(r._frame(.25), dtype=float) - np.asarray(forward._frame(.75))).mean() < .01
+
+
+def test_layered_replay_from_manifest_pins_and_gallery(tmp_path):
+    first = tmp_path / "first"
+    args = ["--look", "cinema", "--output", str(first), "--width", "256", "--height", "320", "--still",
+            "--subject", "ringed-planet", "--form", "steep", "--amount=-1e-5", "--sky", "nebula",
+            "--camera-seed", "0", "--subject-seed", "9007199254740991", "--sky-seed", "78",
+            "--meteors", "--reverse", "--phase", ".43", "--angle=-15.3", "--seed", "9073"]
+    assert main(args) == 0
+    assert inspect([str(first)]) == 0
+    doc = json.loads((first / "manifest.json").read_text())
+    assert doc["recipe_version"] == 2
+    assert doc["layers"] == asdict(SceneLayers(form="steep", amount=-1e-5, sky="nebula", camera_seed=0,
+                                               subject_seed=2**53-1, sky_seed=78, meteors=True, reverse=True))
+    from starforge.recipes import pin_settings
+    pins = pin_settings(doc)
+    pins["pins"] = [{k: doc["selected_" + k] for k in ("subject", "seed", "preset")}]
+    file = tmp_path / "pin.json"
+    file.write_text(json.dumps(pins))
+    commands = re.findall(r"<code>([^<]*)</code>", (first / "index.html").read_text())
+    assert commands
+    replays = [["--recipe", str(path), "--output", "."] for path in (first / "manifest.json", file)]
+    for command in commands:
+        replays.append(shlex.split(html.unescape(command))[1:])
+    for index, flags in enumerate(replays):
+        target = tmp_path / str(index)
+        flags[flags.index("--output") + 1] = str(target)
+        assert main(flags) == 0
+        result = json.loads((target / "manifest.json").read_text())
+        assert result["layers"] == doc["layers"]
+        assert (target / "starforge_poster.png").read_bytes() == (first / "starforge_poster.png").read_bytes()
+
+
+def test_seed_search_visits_every_scene_and_reopens_a_specific_pick(tmp_path):
+    target = tmp_path / "sweep"
+    assert main(["--look", "cinema", "--output", str(target), "--width", "288", "--height", "162",
+                 "--form", "jets", "--sky", "star-river", "--meteors", "--reverse", "--amount", ".21",
+                 "--batch", "18", "--top-k", "4", "--cross-subject", "--studio", "--still"]) == 0
+    doc = json.loads((target / "manifest.json").read_text())
+    assert {row["subject"] for row in doc["studio"]} == set(CINEMA_SUBJECTS)
+    assert doc["layers"]["form"] == "original"
+    assert doc["selected_seed"] == doc["studio"][0]["seed"]
+    pick = next(i for i, row in enumerate(doc["studio"], 1) if row["subject"] == "supernova-remnant")
+    out = tmp_path / "pick"
+    assert main(["--recipe", str(target / "manifest.json"), "--pick", str(pick), "--output", str(out)]) == 0
+    chosen = json.loads((out / "manifest.json").read_text())
+    assert chosen["selected_subject"] == "supernova-remnant" and chosen["layers"] == doc["layers"]
+    assert chosen["selected_seed"] == doc["studio"][pick-1]["seed"]
+    assert chosen["batch"] == 0

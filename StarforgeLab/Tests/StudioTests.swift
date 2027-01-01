@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import os
 import StarforgeCore
 import StarforgePersistence
 import SwiftUI
@@ -43,6 +45,10 @@ struct StudioTests {
         measure("classic with search and movie", SearchSheet(studio: studio, classic: true,
                                                             classicSearch: true, kind: .video))
         measure("size", SizeSheet(studio: studio))
+        measure("scenes", SceneBrowser(studio: studio))
+        studio.moreVariations()
+        measure("variations", SceneBrowser(studio: studio))
+        measure("locks", LockPanel(studio: studio))
         measure("picks", PicksSheet(studio: studio, selection: .init(shots: [studio.current], record: nil)))
         measure("shortcuts", ShortcutsSheet())
     }
@@ -153,6 +159,26 @@ struct StudioTests {
         }
     }
 
+    @Test func frameProgressDoesNotInvalidateJobAvailability() {
+        let studio = Studio()
+        let job = ProgressState(name: "Veil")
+        studio.progress = job
+        let availability = OSAllocatedUnfairLock(initialState: 0)
+        let updates = OSAllocatedUnfairLock(initialState: 0)
+        _ = withObservationTracking { studio.progress != nil } onChange: {
+            availability.withLock { $0 += 1 }
+        }
+        _ = withObservationTracking { studio.progress?.percent } onChange: {
+            updates.withLock { $0 += 1 }
+        }
+        job.percent = 19
+        job.stage = "Frame 14 of 240"
+        #expect(updates.withLock { $0 } == 1)
+        #expect(availability.withLock { $0 } == 0)
+        studio.progress = nil
+        #expect(availability.withLock { $0 } == 1)
+    }
+
     @Test func bundledWriterEnablesMP4WithoutOfferingWebM() {
         let studio = Studio()
         #expect(studio.canExport(.still) && studio.canExport(.gif))
@@ -204,9 +230,13 @@ struct StudioTests {
         studio.moreVariations()
         let first = Set(studio.variants)
         studio.moreVariations()
-        #expect(studio.variants.count == 4)
+        #expect(studio.variants.count == 8)
         #expect(first.isDisjoint(with: studio.variants))
-        #expect(studio.variants.allSatisfy { $0.recipe.art == source.recipe.art })
+        #expect(studio.variants.allSatisfy {
+            let art = $0.recipe.art
+            return art.zoom == 1.37 && art.angle == 12 && art.panX == 0.24 && art.phase == 0.64
+                && $0.recipe.cameraSeed == source.recipe.cameraSeed
+        })
         studio.navigate(to: .compare)
         #expect(studio.comparison == initial)
         studio.navigate(to: .library)
@@ -343,6 +373,29 @@ struct StudioTests {
         for time in [42.0, 0, 42.05, 42.05, 42.02, .nan] { sample.record(time) }
         #expect(sample.callbacks == 6)
         #expect(sample.intervals.map { Int($0.rounded()) } == [20, 30])
+    }
+
+    @Test func lockPopoverTakesPrecedenceOverTheStripAndBrowser() {
+        let studio = Studio()
+        studio.showFeatured()
+        studio.lockPopover = .strip
+        studio.toggleLock(.subject)
+        #expect(studio.escapeTarget == .locks)
+        studio.lockPopover = nil
+        #expect(studio.escapeTarget == .scenes && studio.showingFeatured)
+        studio.moreVariations()
+        let batch = studio.variants
+        studio.lockPopover = .strip
+        studio.show(.browser)
+        #expect(studio.lockPopover == nil && studio.escapeTarget == nil)
+        studio.lockPopover = .browser
+        #expect(studio.escapeTarget == .locks)
+        studio.panel = nil
+        #expect(studio.lockPopover == nil && studio.escapeTarget == .scenes)
+        studio.lockPopover = .strip
+        studio.focused = true
+        #expect(studio.lockPopover == nil && studio.escapeTarget == .exitFocus)
+        #expect(studio.variants == batch && studio.variationOptions.locked.contains(.subject))
     }
 
     @Test func escapeLeavesOneLayerAtATime() {

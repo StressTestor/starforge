@@ -77,14 +77,15 @@ private struct LibraryTile: View {
                 .help(shot == nil ? "Show classic export in Finder" : "Open on canvas")
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(shot?.recipe.subject.name ?? "Classic render").fontWeight(.medium)
+                    Text(shot?.recipe.caption ?? "Classic render").fontWeight(.medium)
+                        .lineLimit(1).minimumScaleFactor(0.8)
                     if let shot {
-                        Text(shot.recipe.preset.name + " · " + String(shot.recipe.seed))
-                            .font(.caption).foregroundStyle(Color.ash).lineLimit(1)
+                        Text(shot.recipe.details.sky.name + " sky · " + String(shot.recipe.seed))
+                            .font(.caption).foregroundStyle(Color.ash).lineLimit(1).truncationMode(.middle)
                     }
                     if let record {
                         Text((record.manifest.format?.name ?? "v7") + " · " + record.createdAt.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption).foregroundStyle(Color.ash).lineLimit(1)
+                            .font(.caption).foregroundStyle(Color.ash).lineLimit(1).truncationMode(.middle)
                     }
                 }
                 Spacer(minLength: 2)
@@ -154,6 +155,10 @@ extension Studio {
                 switch document {
                 case .frame(let frame): open(frame)
                 case .pins(let shots):
+                    if shots.count == 1, let frame = shots.first {
+                        open(frame)
+                        return
+                    }
                     reviewing = SelectionReview(shots: shots, record: nil)
                     show(.picks)
                 }

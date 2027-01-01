@@ -51,7 +51,7 @@ public struct Composition: Hashable, Codable, Sendable {
     public static func opening(_ subject: Subject) -> Self {
         let palette: Preset
         switch subject {
-        case .blackHole: palette = .eventHorizon
+        case .blackHole, .ringedPlanet, .binaryStars, .supernova, .comet, .eclipse: palette = .eventHorizon
         case .lensedGalaxy, .neutronStar: palette = .coldSingularity
         case .wormhole: palette = .deepField
         }
@@ -78,6 +78,7 @@ public struct Composition: Hashable, Codable, Sendable {
         job.format = kind
         job.fps = rate
         job.art = recipe.art
+        job.layers = recipe.layers
         return job
     }
 
@@ -85,7 +86,8 @@ public struct Composition: Hashable, Codable, Sendable {
         guard let art = manifest.art, art.look == "cinema",
               let subject = Subject(rawValue: pick?.subject ?? manifest.selectedSubject),
               let preset = Preset(rawValue: pick?.preset ?? manifest.selectedPreset) else { return nil }
-        let recipe = SceneRecipe(subject: subject, seed: pick?.seed ?? manifest.selectedSeed, preset: preset, art: art)
+        let recipe = SceneRecipe(subject: subject, seed: pick?.seed ?? manifest.selectedSeed,
+                                 preset: preset, art: art, layers: manifest.layers)
         let fps = manifest.fps ?? 24
         guard (1...60).contains(fps), (2...360).contains(manifest.frames) else { return nil }
         self.init(recipe: recipe, size: FrameSize(manifest.width, manifest.height),
@@ -101,15 +103,33 @@ public enum RecipeDocument: Sendable {
     case pins([Composition])
 
     private struct Header: Decodable { let project: String? }
-    private struct PinList: Decodable {
-        struct Pin: Decodable {
+    private struct PinList: Codable {
+        struct Pin: Codable {
             let subject: Subject
             let preset: Preset
             let seed: Int
         }
         let recipeVersion, frames, fps, width, height: Int
         let art: ArtDirection
+        let layers: SceneLayers?
         let pins: [Pin]
+        var project: String? = "starforge-pins"
+        var format: String? = "still"
+        var clean: Bool? = true
+    }
+
+    /// A complete, single-pick Studio document works in both the app and the CLI.
+    public static func encodePin(_ shot: Composition) throws -> Data {
+        guard shot.isValid else { throw RenderRequest.ValidationError("This composition has unsupported settings.") }
+        let recipe = shot.recipe
+        let pin = PinList.Pin(subject: recipe.subject, preset: recipe.preset, seed: recipe.seed)
+        let list = PinList(recipeVersion: 2, frames: shot.frameCount, fps: shot.sourceFPS ?? 24,
+                           width: shot.size.width, height: shot.size.height, art: recipe.art,
+                           layers: recipe.details, pins: [pin])
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(list)
     }
 
     public static func decode(_ data: Data) throws -> Self {
@@ -118,12 +138,16 @@ public enum RecipeDocument: Sendable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         if try decoder.decode(Header.self, from: data).project == "starforge-pins" {
             let list = try decoder.decode(PinList.self, from: data)
-            guard list.recipeVersion == 1, (1...512).contains(list.pins.count),
+            guard (list.recipeVersion == 1 && list.layers == nil || list.recipeVersion == 2 && list.layers != nil),
+                  (1...512).contains(list.pins.count),
                   (1...60).contains(list.fps), (2...360).contains(list.frames)
             else { throw CocoaError(.fileReadCorruptFile) }
             guard list.art.look == "cinema" else { throw unsupported }
             let shots = try list.pins.map { pin in
-                let scene = SceneRecipe(subject: pin.subject, seed: pin.seed, preset: pin.preset, art: list.art)
+                guard list.recipeVersion == 2 || Subject.classic.contains(pin.subject)
+                else { throw CocoaError(.fileReadCorruptFile) }
+                let scene = SceneRecipe(subject: pin.subject, seed: pin.seed, preset: pin.preset, art: list.art,
+                                        layers: list.layers)
                 var value = Composition(recipe: scene, size: FrameSize(list.width, list.height),
                                         seconds: Double(list.frames) / Double(list.fps))
                 value.sourceFPS = list.fps == 24 ? nil : list.fps

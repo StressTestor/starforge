@@ -16,8 +16,12 @@ def check_selection(manifest: dict) -> None:
     """Versioned exports use one order. Earlier releases used separate rankings."""
     if manifest.get("recipe_version") is None:
         return
-    if manifest["recipe_version"] != 1:
+    if manifest["recipe_version"] not in (1, 2):
         raise ValueError("unknown recipe version")
+    if manifest["recipe_version"] == 2:
+        layers = manifest.get("layers")
+        if not isinstance(layers, dict) or not {"form", "amount", "sky", "meteors", "reverse"} <= layers.keys():
+            raise ValueError("missing Cinema layers")
     collection = manifest["collection"]
     studio = manifest["studio"]
     batch = manifest["batch"]

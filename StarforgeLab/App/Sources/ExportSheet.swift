@@ -45,7 +45,8 @@ struct ExportSheet: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Cap("Export")
                     Text(studio.current.recipe.subject.title).font(.system(size: 27, weight: .medium, design: .serif))
-                    Text(studio.current.recipe.preset.name + " · " + String(studio.current.recipe.seed))
+                    Text(studio.current.recipe.caption + " · " + String(studio.current.recipe.seed))
+                        .lineLimit(1).minimumScaleFactor(0.76)
                         .foregroundStyle(Color.ash)
                 }
             }
@@ -175,17 +176,28 @@ struct SearchSheet: View {
     @State private var curator = Curator.studio
     @State private var gallery = 0
     @State var classicSearch = false
+    @State private var classicSubject: Subject?
     @State var kind = ExportKind.still
     @State private var clean = false
     @State private var preview = true
     @State private var frames = 42
     @State private var samples = 1
 
+    private var selected: Subject {
+        let active = studio.current.recipe.subject
+        return classic ? classicSubject ?? (Subject.classic.contains(active) ? active : .blackHole) : active
+    }
     private var searching: Bool { !classic || classicSearch }
     private var missingEncoder: Bool { !studio.canExport(kind) }
     private var request: RenderRequest {
         var result = studio.current.request(kind)
         if searching {
+            // A full seed sweep generates fresh subjects, skies and cameras.
+            // The source composition and the editor locks stay untouched.
+            result.layers?.subjectSeed = nil
+            result.layers?.skySeed = nil
+            result.layers?.cameraSeed = nil
+            if allSubjects { result.layers?.form = .original }
             result.studio = true
             result.crossSubject = allSubjects
             result.batch = batch
@@ -195,6 +207,8 @@ struct SearchSheet: View {
         result.seedGallery = gallery
         if classic {
             result.art = nil
+            result.layers = nil
+            result.subject = selected.rawValue
             result.clean = clean
             result.frames = frames
             result.fps = 24
@@ -205,16 +219,19 @@ struct SearchSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: classic && searching ? 10 : 16) {
+        VStack(alignment: .leading, spacing: classic && searching ? 8 : 16) {
             Text(classic ? "Classic render" : "Explore seeds")
                 .font(.system(size: 28, weight: .medium, design: .serif))
             Text(classic
                  ? "Use the original v7 engine. It pairs seed and palette to create its own framing and light. Your live canvas stays as it is."
-                 : "Find the strongest composition across seeds and palettes. Your canvas only changes if you load a pick.")
+                 : "Search fresh seeds and palettes independently of your locks. A search across scenes uses their original forms. Load a pick to change your canvas.")
                 .foregroundStyle(Color.ash).fixedSize(horizontal: false, vertical: true)
-            LabeledContent(studio.current.recipe.subject.name + " · " + String(studio.current.recipe.seed),
+            LabeledContent(selected.name + " · " + String(studio.current.recipe.seed),
                            value: "\(request.width) × \(request.height)")
             if classic {
+                Picker("Scene", selection: Binding(get: { selected }, set: { classicSubject = $0 })) {
+                    ForEach(Subject.classic, id: \.self) { subject in Text(subject.name).tag(subject) }
+                }
                 Picker("Format", selection: $kind) {
                     ForEach(ExportKind.allCases, id: \.self) { format in Text(format.name).tag(format) }
                 }.pickerStyle(.segmented)
@@ -240,7 +257,7 @@ struct SearchSheet: View {
                     Stepper("Keep \(min(keep, batch))", value: $keep, in: 1...min(32, batch))
                 }
                 Toggle("Search across scenes", isOn: $allSubjects)
-                let scenes = allSubjects ? min(batch, Subject.allCases.count) : 1
+                let scenes = allSubjects ? min(batch, classic ? Subject.classic.count : Subject.allCases.count) : 1
                 let palettes = min(Preset.allCases.count, (batch + scenes - 1) / scenes)
                 Text("\(scenes) \(scenes == 1 ? "scene" : "scenes")  ·  \(palettes) \(palettes == 1 ? "palette" : "palettes")  ·  Review every pick")
                     .font(.callout).foregroundStyle(Color.ash)

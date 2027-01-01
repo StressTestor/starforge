@@ -18,7 +18,7 @@ enum Workspace: String, CaseIterable {
 }
 
 enum Panel: String, Identifiable {
-    case export, search, classic, size, shortcuts, picks
+    case export, search, classic, size, shortcuts, picks, browser
     var id: String { rawValue }
 }
 
@@ -33,12 +33,17 @@ struct Playback: Equatable {
     }
 }
 
-struct ProgressState {
-    let id = UUID()
+// The toolbar, menus and inspector only need to know when a job starts
+// or ends. Keep per-frame observations local to the progress view.
+@MainActor
+@Observable
+final class ProgressState {
     let name: String
     var percent = 0
     var stage = "Starting export"
     var cancelling = false
+
+    init(name: String) { self.name = name }
 }
 
 @MainActor
@@ -49,15 +54,26 @@ final class Studio {
     var loadError: String?
     var error: String?
     var workspace = Workspace.canvas
-    var panel: Panel?
-    var focused = false
+    var panel: Panel? {
+        didSet { if oldValue != panel { lockPopover = nil } }
+    }
+    // The strip remains mounted behind the browser. Only one can own the popover.
+    enum LockPopover { case strip, browser }
+    var lockPopover: LockPopover?
+    var focused = false {
+        didSet { if focused { lockPopover = nil } }
+    }
     var playback = Playback()
     var current = Composition()
     var library = StudioLibrary()
     var exports = [RenderRecord]()
     var legacy = [RenderRecord]()
     var edits = EditHistory()
-    var variants: [Composition] = []
+    private(set) var variants: [Composition] = []
+    private(set) var variantBase: Composition?
+    private(set) var showingFeatured = false
+    private var previousBatches: [(base: Composition, page: Int)] = []
+    private var variantPage = 0
     private(set) var comparison = Composition()
     private var comparisonOrigin = 0.0
     var split = 0.5
@@ -97,11 +113,14 @@ final class Studio {
     var editing: Bool { beforeGesture != nil }
 
     // Only the frontmost layer should register a window-level cancel shortcut.
-    enum EscapeTarget { case exitFocus, canvas }
+    enum EscapeTarget { case locks, exitFocus, canvas, scenes }
     var escapeTarget: EscapeTarget? {
-        guard panel == nil, error == nil else { return nil }
+        guard error == nil else { return nil }
+        if lockPopover != nil { return .locks }
+        guard panel == nil else { return nil }
         if focused { return .exitFocus }
-        return workspace == .canvas ? nil : .canvas
+        if workspace != .canvas { return .canvas }
+        return exploring || showingFeatured ? .scenes : nil
     }
 
     // Scrubbing, stepping and pausing move both sides together without editing a saved pin.
@@ -174,13 +193,15 @@ final class Studio {
     }
 
     func navigate(to mode: Workspace) {
+        lockPopover = nil
         focused = false
         if mode == .library { pause() }
         if mode == .compare && workspace != .compare {
             // Start with a meaningful difference even on the very first launch.
             var alternate = current
             alternate.recipe.preset = current.recipe.preset == .coldSingularity ? .eventHorizon : .coldSingularity
-            comparison = library.reference ?? library.pins.first(where: { $0 != current }) ?? edits.last ?? alternate
+            let parent = variantBase != current ? variantBase : nil
+            comparison = library.reference ?? parent ?? library.pins.first(where: { $0 != current }) ?? edits.last ?? alternate
             comparisonOrigin = current.recipe.art.phase
             split = 0.5
         }
@@ -192,10 +213,11 @@ final class Studio {
         if playback.isPlaying { pause() } else { playback.started = CACurrentMediaTime() }
     }
 
-    func pause() {
+    func pause(refresh: Bool = true) {
         guard playback.isPlaying else { return }
         current.recipe.art.phase = playback.phase(current)
         playback.started = nil
+        if refresh { refreshVariations() }
         persist()
     }
 
@@ -204,6 +226,7 @@ final class Studio {
         let count = current.frameCount
         let frame = Int((current.recipe.art.phase * Double(count)).rounded())
         current.recipe.art.phase = Double((frame + direction + count) % count) / Double(count)
+        refreshVariations()
         persist()
     }
 
@@ -215,7 +238,9 @@ final class Studio {
         guard let beforeGesture else { return }
         self.beforeGesture = nil
         guard beforeGesture != current else { return }
+        alignReference(after: beforeGesture)
         edits.record(from: beforeGesture, to: current)
+        refreshVariations()
         persist()
     }
 
@@ -237,7 +262,10 @@ final class Studio {
 
     private func restore(_ change: EditHistory.Change?) {
         guard let change else { return }
+        let previous = current
         current = change.shot
+        alignReference(after: previous)
+        refreshVariations()
         if let reference = change.reference { setReference(reference) }
         else { persist() }
     }
@@ -249,8 +277,8 @@ final class Studio {
             setReference(value)
             navigate(to: .compare)
         } else {
+            showScenes()
             change { $0 = value }
-            variants = []
             if workspace == .library { navigate(to: .canvas) }
         }
     }
@@ -267,20 +295,143 @@ final class Studio {
     }
 
     func chooseSubject(_ subject: Subject) {
+        showScenes()
         guard current.recipe.subject != subject else { return }
         let shot = scene(subject)
         change { $0 = shot }
     }
 
-    func roll() {
-        change { $0.recipe.seed = Int.random(in: 100_000...9_999_999) }
+    func roll(_ seed: Int? = nil) {
+        let options = variationOptions
+        guard options.canRoll else { message("Unlock Camera, Subject or Sky to roll a new seed"); return }
+        change { $0.recipe.reseed(seed ?? Int.random(in: SceneRecipe.seeds), keeping: options.locked) }
+    }
+
+    var variationOptions: VariationOptions { library.variationOptions ?? VariationOptions() }
+    var exploring: Bool { variantBase != nil }
+
+    func setVariationOptions(_ options: VariationOptions) {
+        guard variationOptions != options else { return }
+        library.variationOptions = options
+        previousBatches.removeAll()
+        if exploring { generateVariations(page: 0) }
+        persist()
+    }
+
+    func toggleLock(_ lock: VariationLock) {
+        var options = variationOptions
+        if !options.locked.insert(lock).inserted { options.locked.remove(lock) }
+        setVariationOptions(options)
+    }
+
+    func showScenes() {
+        showingFeatured = false
+        previousBatches.removeAll()
+        variantBase = nil
+        variants = []
+    }
+
+    func showFeatured() {
+        showScenes()
+        showingFeatured = true
+    }
+
+    func chooseFeatured(_ shot: Composition) {
+        pause(refresh: false)
+        change { $0 = shot }
     }
 
     func moreVariations() {
-        let base = variants.last?.recipe.seed ?? current.recipe.seed
-        var origin = current
-        origin.recipe.seed = base
-        variants = (1...4).map { origin.variation($0) }
+        pause(refresh: false)
+        focused = false
+        showingFeatured = false
+        if workspace == .library { navigate(to: .canvas) }
+        if let variantBase, variationOptions.canVary {
+            previousBatches.append((variantBase, variantPage))
+            if previousBatches.count > 32 { previousBatches.removeFirst() }
+        }
+        generateVariations(page: variantBase == current ? variantPage &+ 1 : 0)
+    }
+
+    var canGoBack: Bool { !previousBatches.isEmpty }
+
+    func previousVariations() {
+        guard let previous = previousBatches.popLast() else { return }
+        variantBase = previous.base
+        variantPage = previous.page
+        variants = previous.base.variations(variationOptions, page: previous.page)
+    }
+
+    func selectVariation(_ shot: Composition) {
+        guard shot == variantBase || variants.contains(shot) else { return }
+        pause(refresh: false)
+        change { $0 = shot }
+    }
+
+    private func generateVariations(page: Int) {
+        variantBase = current
+        variantPage = page
+        variants = current.variations(variationOptions, page: page)
+    }
+
+    // Keep the original and siblings visible while auditioning. A manual edit
+    // starts a new batch only when the gesture commits, never on each drag tick.
+    private func refreshVariations() {
+        guard exploring, current != variantBase, !variants.contains(current) else { return }
+        previousBatches.removeAll()
+        generateVariations(page: 0)
+    }
+
+    func reverseLoop() {
+        let resume = playback.isPlaying
+        pause(refresh: false)
+        change {
+            $0.recipe.details.reverse.toggle()
+            $0.recipe.art.phase = 1 - $0.recipe.art.phase
+        }
+        if resume { playPause() }
+    }
+
+    // Flipping B remaps its clock without advancing A. Scrubbing and
+    // stepping still move both sides, including after undo and redo.
+    private func alignReference(after previous: Composition) {
+        guard workspace == .compare, previous.recipe.details.reverse != current.recipe.details.reverse else { return }
+        comparisonOrigin += current.recipe.art.phase - previous.recipe.art.phase
+    }
+
+    func copyRecipe() {
+        pause()
+        do {
+            let data = try RecipeDocument.encodePin(current)
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(String(decoding: data, as: UTF8.self), forType: .string) else {
+                error = "Couldn’t write to the clipboard."
+                return
+            }
+            message("Full recipe copied")
+        } catch {
+            self.error = "Couldn’t copy this recipe. \(error.localizedDescription)"
+        }
+    }
+
+    func pasteRecipe() {
+        guard let text = NSPasteboard.general.string(forType: .string), text.utf8.count <= 16_000_000 else {
+            error = "Copy one Cinema recipe under 16 MB first."
+            return
+        }
+        do {
+            switch try RecipeDocument.decode(Data(text.utf8)) {
+            case .frame(let shot): open(shot)
+            case .pins(let pins):
+                guard pins.count == 1, let shot = pins.first else {
+                    error = "To browse multiple picks, use Open Recipe."
+                    return
+                }
+                open(shot)
+            }
+        } catch {
+            self.error = "Couldn’t open the clipboard as a Cinema recipe. \(error.localizedDescription)"
+        }
     }
 
     func review(_ record: RenderRecord) {
@@ -340,6 +491,7 @@ final class Studio {
         let wasReference = referenceFrame
         edits.record(from: wasCurrent, to: wasReference, reference: wasReference)
         current = wasReference
+        refreshVariations()
         setReference(wasCurrent)
     }
 
@@ -380,10 +532,9 @@ final class Studio {
                 let record = try await service.render(request, into: folder) { [weak self] event in
                     if case let .progress(percent, stage) = event {
                         Task { @MainActor in
-                            guard let self, self.progress?.id == work.id, self.progress?.cancelling == false,
-                                  percent >= (self.progress?.percent ?? 0) else { return }
-                            self.progress?.percent = percent
-                            self.progress?.stage = stage
+                            guard self?.progress === work, !work.cancelling, percent >= work.percent else { return }
+                            work.percent = percent
+                            work.stage = stage
                         }
                     }
                 }
@@ -431,19 +582,6 @@ extension RenderRecord {
         case .movie: "starforge.mp4"
         case .gif: "starforge.gif"
         default: "starforge_poster.png"
-        }
-    }
-}
-
-extension Subject {
-    static let shelf: [Subject] = [.blackHole, .neutronStar, .lensedGalaxy, .wormhole]
-    var name: String { rawValue.replacingOccurrences(of: "-", with: " ").capitalized }
-    var title: String {
-        switch self {
-        case .blackHole: "Last Light"
-        case .neutronStar: "Blue Hour"
-        case .lensedGalaxy: "Afterglow"
-        case .wormhole: "Elsewhere"
         }
     }
 }

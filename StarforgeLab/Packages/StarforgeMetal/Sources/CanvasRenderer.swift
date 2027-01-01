@@ -3,6 +3,7 @@ import Foundation
 import Metal
 import QuartzCore
 import StarforgeCore
+import os
 
 public enum CanvasError: LocalizedError {
     case unavailable, pipeline, badScene, texture, encode
@@ -18,6 +19,23 @@ public enum CanvasError: LocalizedError {
     }
 }
 
+// Preserve the original five draws exactly. Each layer can replay its
+// own seed without advancing the camera, background or subject stream.
+private struct SceneStream {
+    private var state: UInt64
+    private let opening: Bool
+
+    init(_ seed: Int, salt: UInt64) {
+        state = UInt64(seed) ^ salt
+        opening = seed == 260613
+    }
+
+    mutating func draw() -> Float {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return opening ? 0 : Float(state >> 40) / 8_388_608 - 1
+    }
+}
+
 // Shared with the Metal fragment function. Keep color outside the layout stream.
 struct Inputs {
     var resolutionPhaseSeed: SIMD4<Float>
@@ -25,6 +43,7 @@ struct Inputs {
     var tint: SIMD4<Float>
     var sky: SIMD4<Float>
     var framing: SIMD4<Float>
+    var features: SIMD4<Float> // form, amount, sky, meteors
     var divider = SIMD2<Float>.zero // pixel column and pixels per point, zero for clean renders
 
     init(scene: SceneRecipe, width: Int, height: Int, phase: Double) {
@@ -37,25 +56,43 @@ struct Inputs {
         case .neutronStar: (index, tilt, start) = (1, -0.595, 2)
         case .lensedGalaxy: (index, tilt, start) = (2, 0.68, 19)
         case .wormhole: (index, tilt, start) = (3, -0.35, 3)
+        case .ringedPlanet: (index, tilt, start) = (4, 0, 3)
+        case .binaryStars: (index, tilt, start) = (5, 0, 3)
+        case .supernova: (index, tilt, start) = (6, 0, 3)
+        case .comet: (index, tilt, start) = (7, 0, 3)
+        case .eclipse: (index, tilt, start) = (8, 0, 3)
         }
-        // Seed 260613 is the opening composition for each subject.
-        var state = UInt64(scene.seed)
-        func variation() -> Float {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return scene.seed == 260613 ? 0 : Float(state >> 40) / 8_388_608 - 1
-        }
-        let grain = start + variation() * 146
-        let slant = tilt + variation() * 0.64 + Float(art.angle) * .pi / 180
-        let radius = 1.07 + variation() * 0.22
+        let detail = scene.details
+        let extended = index >= 4
+        let salt = extended ? UInt64(index) &* 0x9e3779b97f4a7c15 : 0
+        var subject = SceneStream(scene.subjectSeed, salt: salt)
+        var stars = SceneStream(scene.skySeed, salt: extended ? salt ^ 0x61747261 : 0)
+        var lens = SceneStream(scene.cameraSeed, salt: extended ? salt ^ 0x6c656e73 : 0)
+        let grain = start + subject.draw() * 146
+        let backdrop = start + stars.draw() * 146
+        _ = lens.draw()
+        let slant = tilt + lens.draw() * (extended ? 0.23 : 0.64) + Float(art.angle) * .pi / 180
+        let radius: Float = (extended ? 1 : 1.07) + lens.draw() * (extended ? 0.105 : 0.22)
         let aspect = Float(width) / Float(height)
-        let scale = radius * min(1, aspect) * Float(art.zoom)
-        // Displacements are fractions of the final frame, independent of resolution.
-        let dx = (Float(art.panX) + variation() * 0.20) * aspect
-        let dy = Float(art.panY) + variation() * 0.22
-        let cycle = Float(phase - floor(phase)) * (2 * Float.pi)
+        // The binary, rings and shell span more than a square. Fit those
+        // silhouettes in narrow frames before applying the artist's zoom.
+        let span: Float = switch scene.subject {
+        case .ringedPlanet: 1.74
+        case .binaryStars: 1.52
+        case .supernova: 1.50
+        case .comet: 1.21
+        default: 1
+        }
+        let scale = radius * min(1, aspect / span) * Float(art.zoom)
+        let dx = (Float(art.panX) + lens.draw() * (extended ? 0.075 : 0.20)) * aspect
+        let dy = Float(art.panY) + lens.draw() * (extended ? 0.095 : 0.22)
+        let moment = detail.reverse ? -phase : phase
+        let cycle = Float(moment - floor(moment)) * (2 * Float.pi)
         resolutionPhaseSeed = [Float(width), Float(height), cycle, grain]
         camera = [slant, scale, Float(exp2(art.exposure)), Float(art.glow)]
-        framing = [dx, dy, index, 0]
+        framing = [dx, dy, index, backdrop]
+        features = [Float(scene.subject.forms.firstIndex(of: detail.form) ?? 0), Float(detail.amount),
+                    Float(SkyStyle.allCases.firstIndex(of: detail.sky) ?? 0), detail.meteors ? 1 : 0]
         switch scene.preset {
         case .eventHorizon:
             tint = [1, 0.264, 0.039, 0]
@@ -73,6 +110,7 @@ struct Inputs {
             tint = [0.47, 0.14, 1, 0]
             sky = [0.06, 0.59, 1, 0]
         }
+        tint.w = scene.preset == .eventHorizon ? 0 : 1
     }
 }
 
@@ -109,7 +147,7 @@ private final class PreviewKey: NSObject {
 public final class CanvasRenderer: @unchecked Sendable {
     public let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let pipeline: MTLRenderPipelineState
+    private let pipelines: [MTLRenderPipelineState]
     private let field: MTLTexture
     private let previews = NSCache<PreviewKey, CGImage>()
 
@@ -122,11 +160,32 @@ public final class CanvasRenderer: @unchecked Sendable {
         self.device = device
         self.queue = queue
         let library = try device.makeLibrary(source: shaderSource, options: nil)
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = library.makeFunction(name: "fullScreen")
-        descriptor.fragmentFunction = library.makeFunction(name: "drawScene")
-        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        // Build once off the main actor. Submitting these together avoids nine
+        // sequential compiler waits on first launch or after a shader update.
+        let group = DispatchGroup()
+        let results = OSAllocatedUnfairLock(initialState: [Int: Result<MTLRenderPipelineState, Error>]())
+        let vertex = library.makeFunction(name: "fullScreen")
+        for index in Subject.allCases.indices {
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = vertex
+            let constants = MTLFunctionConstantValues()
+            var scene = Int32(index)
+            constants.setConstantValue(&scene, type: .int, index: 0)
+            descriptor.fragmentFunction = try library.makeFunction(name: "drawScene", constantValues: constants)
+            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+            group.enter()
+            device.makeRenderPipelineState(descriptor: descriptor) { pipeline, error in
+                results.withLock { $0[index] = pipeline.map { .success($0) } ?? .failure(error ?? CanvasError.pipeline) }
+                group.leave()
+            }
+        }
+        group.wait()
+        pipelines = try results.withLock { states in
+            try Subject.allCases.indices.map { index in
+                guard let state = states[index] else { throw CanvasError.pipeline }
+                return try state.get()
+            }
+        }
 
         let spec = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .r8Unorm, width: 512, height: 512, mipmapped: true)
@@ -153,32 +212,34 @@ public final class CanvasRenderer: @unchecked Sendable {
     }
 
     package func encode(_ scene: SceneRecipe, phase: Double, comparison: CanvasComparison?,
-                        into texture: MTLTexture, dividerScale: Double = 0) throws -> MTLCommandBuffer {
+                        into texture: MTLTexture, dividerScale: Double = 0,
+                        rows: Range<Int>? = nil) throws -> MTLCommandBuffer {
         guard scene.isValid, phase.isFinite else { throw CanvasError.badScene }
         if let comparison {
             guard comparison.reference.isValid, (0...1).contains(comparison.split) else { throw CanvasError.badScene }
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
-        pass.colorAttachments[0].loadAction = .dontCare
+        // Successive export passes preserve the rows that have already been drawn.
+        pass.colorAttachments[0].loadAction = (rows?.lowerBound ?? 0) == 0 ? .dontCare : .load
         pass.colorAttachments[0].storeAction = .store
         guard let command = queue.makeCommandBuffer(),
               let encoder = command.makeRenderCommandEncoder(descriptor: pass)
         else { throw CanvasError.encode }
-        encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(field, index: 0)
         let start = Int((Double(texture.width) * (comparison?.split ?? 0)).rounded())
         func draw(_ recipe: SceneRecipe, at moment: Double, columns: Range<Int>) {
             guard !columns.isEmpty else { return }
             // Keep the full resolution in both inputs so the divider never reframes either shot.
             var inputs = Inputs(scene: recipe, width: texture.width, height: texture.height, phase: moment)
+            encoder.setRenderPipelineState(pipelines[Int(inputs.framing.z)])
             if comparison != nil && dividerScale > 0 {
                 inputs.divider = SIMD2(Float(start), Float(dividerScale))
             }
             encoder.setFragmentBytes(&inputs, length: MemoryLayout<Inputs>.stride, index: 0)
-            if comparison != nil {
-                encoder.setScissorRect(MTLScissorRect(x: columns.lowerBound, y: 0, width: columns.count,
-                                                      height: texture.height))
+            if comparison != nil || rows != nil {
+                encoder.setScissorRect(MTLScissorRect(x: columns.lowerBound, y: rows?.lowerBound ?? 0,
+                                                      width: columns.count, height: rows?.count ?? texture.height))
             }
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
@@ -193,10 +254,12 @@ public final class CanvasRenderer: @unchecked Sendable {
 
     public func present(_ scene: SceneRecipe, phase: Double, comparison: CanvasComparison? = nil,
                         on drawable: CAMetalDrawable, dividerScale: Double = 0,
+                        completed: (@Sendable (Bool) -> Void)? = nil,
                         displayed: (@Sendable (CFTimeInterval) -> Void)? = nil) throws {
         let command = try encode(scene, phase: phase, comparison: comparison, into: drawable.texture,
                                  dividerScale: dividerScale)
         if let displayed { drawable.addPresentedHandler { displayed($0.presentedTime) } }
+        if let completed { command.addCompletedHandler { completed($0.status == .completed) } }
         command.present(drawable)
         command.commit()
     }
@@ -204,7 +267,8 @@ public final class CanvasRenderer: @unchecked Sendable {
     /// Offscreen reads run in the exporter process or thumbnail task, never on the view's display link.
     public func pixels(_ scene: SceneRecipe, width: Int, height: Int, phase: Double,
                        comparison: CanvasComparison? = nil,
-                       into destination: UnsafeMutableRawPointer, capacity: Int) throws {
+                       into destination: UnsafeMutableRawPointer, capacity: Int,
+                       yieldToPreview: Bool = false) throws {
         guard (1...5000).contains(width), (1...5000).contains(height),
               capacity >= width * height * 4 else { throw CanvasError.badScene }
         let spec = MTLTextureDescriptor.texture2DDescriptor(
@@ -212,10 +276,18 @@ public final class CanvasRenderer: @unchecked Sendable {
         spec.storageMode = .shared
         spec.usage = .renderTarget
         guard let texture = device.makeTexture(descriptor: spec) else { throw CanvasError.texture }
-        let command = try encode(scene, phase: phase, comparison: comparison, into: texture)
-        command.commit()
-        command.waitUntilCompleted()
-        if let error = command.error { throw error }
+        // One 4K draw can occupy the GPU across several display ticks. Give
+        // the canvas a turn between bands, keeping full-frame coordinates
+        // for noise, lensing and derivatives. Read back only once.
+        let budget = 576 * 1024
+        let band = yieldToPreview && width * height > 2 * budget ? (budget / width / 32) * 32 : height
+        for y in stride(from: 0, to: height, by: band) {
+            let rows = band < height ? y..<min(height, y + band) : nil
+            let command = try encode(scene, phase: phase, comparison: comparison, into: texture, rows: rows)
+            command.commit()
+            command.waitUntilCompleted()
+            if let error = command.error { throw error }
+        }
         texture.getBytes(destination, bytesPerRow: width * 4,
                          from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
     }
@@ -248,8 +320,11 @@ public final class CanvasRenderer: @unchecked Sendable {
     }
 }
 
-// Python owns orchestration, file formats and recipes. The one C entry point only fills a BGRA buffer.
+// Python owns orchestration and file formats. Check the ABI before rendering layered recipes.
 private let exportRenderer = Result { try CanvasRenderer() }
+
+@_cdecl("starforge_cinema_version")
+public func cinemaVersion() -> Int32 { 2 }
 
 @_cdecl("starforge_render_bgra")
 public func renderBGRA(
@@ -262,7 +337,7 @@ public func renderBGRA(
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             let recipe = try decoder.decode(SceneRecipe.self, from: Data(String(cString: json).utf8))
             try exportRenderer.get().pixels(recipe, width: Int(width), height: Int(height), phase: phase,
-                                            into: bytes, capacity: capacity)
+                                            into: bytes, capacity: capacity, yieldToPreview: true)
             return 0
         } catch {
             if length > 0 { _ = error.localizedDescription.withCString { strlcpy(message, $0, length) } }

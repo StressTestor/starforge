@@ -38,7 +38,7 @@ struct SizeSheet: View {
 struct ShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             Brand()
             Hairline()
             LabeledContent("Play or pause", value: "Space")
@@ -47,6 +47,9 @@ struct ShortcutsSheet: View {
             LabeledContent("Exit Focus, Compare or Library", value: "Esc")
             LabeledContent("Switch workspace", value: "⌘1    ⌘2    ⌘3")
             LabeledContent("New seed", value: "⌘R")
+            LabeledContent("More like this", value: "⌘G")
+            LabeledContent("Large thumbnails", value: "⇧⌘G")
+            LabeledContent("Copy or paste recipe", value: "⇧⌘C   /   ⇧⌘V")
             LabeledContent("Save composition", value: "⌘S")
             LabeledContent("Set reference A", value: "⇧⌘A")
             LabeledContent("Explore seeds", value: "⌘B")

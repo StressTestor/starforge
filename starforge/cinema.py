@@ -10,7 +10,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from starforge.config import RenderConfig
+from starforge.config import RenderConfig, SceneLayers
+from starforge.genome import SUBJECT_NAMES
 
 
 @cache
@@ -53,8 +54,13 @@ class CinemaRenderer:
     def __init__(self, config: RenderConfig):
         self.config = config
         self.recipe = json.dumps({"subject": config.subject, "preset": config.preset,
-                                  "seed": config.seed, "art": asdict(config.art)}).encode()
+                                  "seed": config.seed, "art": asdict(config.art),
+                                  "layers": asdict(config.layers)}).encode()
         self.lib = _library()
+        if config.subject not in SUBJECT_NAMES or config.layers != SceneLayers():
+            version = getattr(self.lib, "starforge_cinema_version", None)
+            if version is None or version() < 2:
+                raise RuntimeError("This recipe needs the new Cinema renderer. Rebuild the StarforgeMetal library.")
         self.error = ctypes.create_string_buffer(4096)
         self.buffer = None
 

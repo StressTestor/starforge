@@ -34,6 +34,7 @@ public struct Manifest: Codable, Sendable, Hashable {
     public let clean: Bool?
     public let seedGallery: Int?
     public let art: ArtDirection?
+    public let layers: SceneLayers?
     public let format: ExportKind?
 
     public static func decode(from data: Data) throws -> Manifest {
@@ -41,7 +42,7 @@ public struct Manifest: Codable, Sendable, Hashable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let manifest = try decoder.decode(Manifest.self, from: data)
         let genome = manifest.selectedGenome
-        guard manifest.project == "starforge-lab", manifest.recipeVersion == nil || manifest.recipeVersion == 1,
+        guard manifest.project == "starforge-lab", manifest.supportsLayers,
               manifest.recipeVersion == nil || manifest.matchesRanking,
               genome.seed == manifest.selectedSeed, genome.preset == manifest.selectedPreset,
               genome.subject == manifest.selectedSubject,
@@ -52,6 +53,18 @@ public struct Manifest: Codable, Sendable, Hashable {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Inconsistent Starforge recipe."))
         }
         return manifest
+    }
+
+    private var supportsLayers: Bool {
+        let names = [subject, selectedSubject] + studio.map(\.subject) + collection.map(\.genome.subject)
+        if recipeVersion == nil || recipeVersion == 1 {
+            return layers == nil && names.allSatisfy { name in Subject.classic.contains { $0.rawValue == name } }
+        }
+        guard recipeVersion == 2, art?.look == "cinema", let layers else { return false }
+        return names.allSatisfy { name in
+            guard let subject = Subject(rawValue: name) else { return false }
+            return layers.isValid(for: subject)
+        }
     }
 
     // Original v7 manifests used different orders for the raw collection and

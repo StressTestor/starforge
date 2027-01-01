@@ -1,5 +1,8 @@
 // The interactive view and the offline writer compile exactly the same source.
 // Keep this embedded so both standalone SwiftPM binaries and relocated bundles work.
+
+// A constant scene ID lets Metal omit eight other scenes from each draw.
+// The main canvas, comparison and export still use exactly the same functions.
 let shaderSource = #"""
 #include <metal_stdlib>
 using namespace metal;
@@ -13,6 +16,7 @@ struct Inputs {
     float4 tint;
     float4 sky;
     float4 framing;
+    float4 features;
     float2 divider;
 };
 
@@ -24,6 +28,7 @@ struct Light {
     texture2d<float> noiseTex;
     float phase, seed, flare;
     float3 tint, farTint;
+    float sceneID, skySeed, form, amount, skyStyle, meteors;
 
     float2x2 turn(float a) {
         float c = cos(a), s = sin(a);
@@ -67,7 +72,7 @@ struct Light {
         return s * lum * mix(float3(.44, .66, 1.), float3(1., .77, .62), rnd.y);
     }
     // Seeded light sources keep their positions for the entire loop.
-    float3 sky(float2 p, float3 hue) {
+    float3 originalSky(float2 p, float3 hue) {
         p += float2(seed * .96, seed * .53);
         float c = fb(1.7 * p - 3.);
         float d = fb(6. * p + c * 3.);
@@ -80,6 +85,7 @@ struct Light {
         v += stars(p, 92., .12) * .46 + stars(p, 30., .105) * 1.3 + stars(p, 7.5, .052) * 2.45;
         return v;
     }
+\#(skyShader)
     float3 fire(float l) {
         l = max(0., l);
         return tint * l + mix(tint, float3(1.), .7) * l * l * .16 + float3(1., .88, .75) * l * l * l * .014;
@@ -98,58 +104,12 @@ struct Light {
         return .08 + pow(max(.0, .16 + .45 * q + .31 * braid + .37 * ripples + .14 * wisp), 3.1) * 2.85;
     }
     float qval(float2 p) { return fb(p * float2(3., 15.) + seed); }
-    // Primary disk in inclined coordinates, secondary arcs in impact coordinates.
-    float3 diskScene(float2 p) {
-        float r = length(p) + .00001;
-        float2 h = p / r;
-        float R = .384 + .034 * sin(seed * 2.1);
-        float d = r - R;
-        float a = atan2(p.y, p.x);
-        float limb = smoothstep(-.002, .002, d);
-        float2 bg = (r - .29 / r) * h;
-        float3 col = sky(mix(p, bg, .42), farTint) * limb;
-        float f = phase;
-        float slit = .114 + .046 * sin(seed);
-        float dop = .77 - .41 * h.x;
-        float2 s = float2(p.x, p.y / slit);
-        float u = length(s) + .00001;
-        float aa = atan2(s.y, s.x);
-        float radial = smoothstep(.58, .86, u) * exp(-max(0., u - .93) * 1.75);
-        float texture1 = plasma(u, aa, f);
-        float front = 1. - smoothstep(-.05, .06, p.y);
-        float visible = mix(smoothstep(.21, .69, d), 1., front);
-        float l = radial * texture1 * visible * (.94 - .45 * cos(aa));
-        float above = max(0., h.y);
-        float below = max(0., -h.y);
-        float k = .075 + .11 * above + .012 * below;
-        float b = d / k + .38;
-        float top = smoothstep(-.06, .32, h.y);
-        float bottom = smoothstep(.0, .25, -h.y);
-        float e = plasma(max(.001, b), -a, f);
-        float fold = smoothstep(.44, .80, b) * exp(-max(.0, b - .92) * 1.75) * e;
-        fold *= dop * (1.22 * top + .44 * bottom);
-        float inter = exp(-abs(d) * 11.) * limb;
-        float halo = gau((r - R - .005) * 4.6) * .36 + .13 * gau((r - R) * 2.2);
-        float photon = (gau(d * 191.) * 2.05 + gau(d * 60.) * .45 + gau(d * 24.) * .28) *
-                       (.76 + .43 * above + .3 * sin(3. * a + .7));
-        float shine = gau(p.y / (.29 + .07 * abs(p.x))) * (.5 + .45 * qval(p)) * (.42 + .58 * front) *
-                      (.25 + .75 * limb);
-        float dust = (.165 * shine + .16 * gau(p.y * 2.) * smoothstep(.18, .73, r)) * (1.14 - .72 * h.x);
-        float scatter = halo * (.04 + .45 * inter) + dust * mix(.7, .90, limb);
-        col *= 1. - .55 * sat(radial * visible + fold);
-        float hot = l * 2.28 + fold * 1.6 + photon * dop + .42 * inter * dop;
-        col += fire(hot) + tint * (scatter * 2.35 * flare + .036 * halo);
-        float blaze = exp(-length((p + float2(.59, .015)) * float2(2., 3.5)) * 1.75);
-        col += fire(2.35 * blaze * flare) * (.2 + .8 * limb);
-        col += tint * .035 * gau(p.x * 4.) * smoothstep(.42, .84, r);
-        col *= mix(.035 + .50 * sat(l), 1.,
-                   smoothstep(-.11, .002, d) + sat(l * 1.6) * (1. - smoothstep(-.11, .002, d)));
-        return col;
-    }
+\#(diskShader)
     float3 aurora(float2 v, float3 base, float3 hi) {
-        float q = fb(v * 1.87 + seed);
-        float a = fb(v * 4.63 + float2(q * 2.63, q * 4.09) + seed * 1.31);
-        float b = fb(v * 9.5 + float2(a * 2., q * 5.) + seed);
+        float backdropSeed = skySeed;
+        float q = fb(v * 1.87 + backdropSeed);
+        float a = fb(v * 4.63 + float2(q * 2.63, q * 4.09) + backdropSeed * 1.31);
+        float b = fb(v * 9.5 + float2(a * 2., q * 5.) + backdropSeed);
         float t = fb(v * 23. + float2(b, q) * 7.);
         float e = pow(max(.01, q * .83 + a * .66 + b * .41 - .44), 2.4) * (.21 + t);
         float3 col = base * e * 1.2 + hi * pow(e, 2.3) * 1.84;
@@ -161,7 +121,7 @@ struct Light {
         float r = length(p) + .00001;
         float2 h = p / r;
         float a = atan2(h.y, h.x);
-        float R = .603 + .014 * sin(phase);
+        float R = .603 + .014 * sin(phase) + amount * .155;
         float d = r - R;
         float2 bg = (r - .25 / (.35 + r)) * h;
         float3 sky1 = sky(bg, farTint);
@@ -184,6 +144,14 @@ struct Light {
         float moonlight = max(0., dot(surface, normalize(float3(-.3, -.9, -.55))));
         inside = mix(inside, farTint * (.007 + 1.5 * moonlight), 1. - smoothstep(.172, .175, rm));
         inside += farTint * gau((rm - .174) * 68.) * max(.0, -surface.y + .18) * .76;
+        if (form > 0.) {
+            float2 near = world + orbit + float2(.11, .081);
+            float m = length(near);
+            float3 n = normalize(float3(near, sqrt(max(0., .107 * .107 - m * m))));
+            float light = max(.0, dot(n, normalize(float3(-.3, -.9, -.55))));
+            inside = mix(inside, tint * (.011 + 2. * light), 1. - smoothstep(.105, .108, m));
+            inside += tint * gau((m - .107) * 120.) * max(.0, -n.y + .18);
+        }
         col = mix(inside, col, smoothstep(-.013, .008, d));
         float arc = d + .013 * (q - .5);
         float shine = .6 + .35 * cos(3. * a + 1.2 + phase) + q * .48;
@@ -200,7 +168,7 @@ struct Light {
         float r = length(e) + .0001;
         float2 h = e / r;
 
-        float d = r - .56;
+        float d = r - (.56 + amount * .15);
 
         float2 beta = h * d;
         float3 col = sky(p - .25 * h, farTint) * 1.6;
@@ -208,6 +176,7 @@ struct Light {
         // A slow source drift and three winding arms make one continuous orbit.
         // The foreground lens and sky remain fixed as the lensed arcs move.
         float2 lens = turn(.6) * beta + float2(.042, .016) + .007 * float2(cos(theta), sin(theta));
+        if (form > 0.) lens += float2(.12, -.077) + .036 * float2(cos(theta), sin(theta));
         float lr = length(lens * float2(1., 1.34));
         float b = atan2(lens.y, lens.x);
         float swirl = .55 + .45 * cos(3. * b + 16. * sqrt(lr + .01) + theta);
@@ -232,7 +201,7 @@ struct Light {
         col += farTint * (exp(-coreR * 2.6) * .21 + .31 * pathLight);
         for (int j = 0; j < 15; j++) {
             float z = float(j);
-            float3 val = hashField(float2(z + seed, .83));
+            float3 val = hashField(float2(z + skySeed, .83));
             float angle = val.x * TAU;
             float2 point = turn(angle) * p - float2(.84 + .9 * val.y, 0.);
             point = turn(z * 2.38) * point;
@@ -246,12 +215,12 @@ struct Light {
     float3 pulsarScene(float2 p) {
         float r = length(p) + .0001;
         float2 h = p / r;
-        float R = .307;
+        float R = .307 + .071 * amount;
         float d = r - R;
         float2 bg = (r - .17 / (.58 + r)) * h;
         float3 col = sky(bg, farTint) * 1.45 + aurora(p * .85, farTint, tint) * .51;
         float t = phase;
-        float2 k = turn(.153 * sin(t)) * p;
+        float2 k = turn((.153 + .29 * form) * sin(t)) * p;
         float beam = gau(k.x / (.012 + abs(k.y) * .072)) + .2 * gau(k.x / (.055 + .21 * abs(k.y)));
         float shaft = gau(k.x / (.002 + abs(k.y) * .01));
         float pulses = .82 + .15 * cos(23. * abs(k.y) - t * 3.);
@@ -279,12 +248,24 @@ struct Light {
             arc += gau(delta * 148.) * sq(field) * .96 + gau(delta * 31.) * .052;
         }
         col += farTint * arc * smoothstep(.29, .39, r);
+        if (form > 0.) {
+            // Twisted magnetosphere, anchored in the rotating surface.
+            float2 orbit = turn(t + r * 1.3) * h;
+            float fil = fb(orbit * 17. + 42. * r + seed);
+            float theta = atan2(h.y, h.x) + t;
+            float waves = .43 + .4 * cos(theta * 3. - d * 8.) + .17 * sin(theta * 5. + fil);
+            float shell = gau((d - .04 - .33 * waves + .08 * (fil - .5)) * 85.);
+            col += fire((shell * 2.28 + 1.52 * pow(fil, 3.)) * smoothstep(-.02, .02, d) * gau(d * 2.9));
+            col += farTint * gau(k.y * 61.) * exp(-2.1 * abs(k.x)) * smoothstep(-.02, .02, d);
+        }
         float flarefield = fb(h * 12. + d * 7. + seed);
         col += fire((1.75 * gau(d * 112.) + .67 * gau(d * 22.) + .29 * gau(d * 6.)) *
                     (.58 + .96 * flarefield));
         col += tint * (.60 * gau(d * 4.2) + .12 * gau(d * 1.6)) * flare;
         return col;
     }
+\#(planetShader)
+\#(stellarShader)
 };
 
 // The live handle travels with the exact columns being presented. A separate
@@ -303,15 +284,16 @@ float3 liveDivider(float3 color, float2 point, float scale) {
     return mix(color, float3(.06, .06, .07), 1. - smoothstep(.82-aa, .82+aa, edge));
 }
 
+constant int sceneID [[function_constant(0)]];
 fragment float4 drawScene(float4 position [[position]], constant Inputs &u [[buffer(0)]],
                           texture2d<float> field [[texture(0)]]) {
     float2 res = u.resolutionPhaseSeed.xy;
     float2 uv = (float2(position.x, res.y - position.y) * 2. - res) / res.y;
-    Light light = {field,    u.resolutionPhaseSeed.z, u.resolutionPhaseSeed.w, u.camera.w, u.tint.xyz,
-                   u.sky.xyz};
+    Light light = {field, u.resolutionPhaseSeed.z, u.resolutionPhaseSeed.w, u.camera.w, u.tint.xyz,
+                   u.sky.xyz, float(sceneID), u.framing.w, u.features.x, u.features.y, u.features.z, u.features.w};
     float2 p = light.turn(-u.camera.x) * (uv - u.framing.xy) / u.camera.y;
     float3 c;
-    switch (int(u.framing.z)) {
+    switch (sceneID) {
     case 1:
         c = light.pulsarScene(p);
         break;
@@ -321,8 +303,24 @@ fragment float4 drawScene(float4 position [[position]], constant Inputs &u [[buf
     case 3:
         c = light.mouthScene(p);
         break;
-    default:
-        c = light.diskScene(p);
+    case 4: c = light.ringworld(p); break;
+    case 5: c = light.transfer(p); break;
+    case 6: c = light.remnant(p); break;
+    case 7: c = light.comet(p); break;
+    case 8: c = light.eclipse(p); break;
+    default: c = light.diskScene(p);
+    }
+    if (sceneID >= 4) {
+        // Preserve the authored color separation in Event Horizon. Other
+        // palettes relight warm and cool regions without moving any geometry.
+        if (u.tint.w > 0.) {
+            float warmth = smoothstep(-.55, .55, (c.r - c.b) / (.001 + max(c.r, c.b)));
+            float3 paint = mix(u.sky.xyz, u.tint.xyz, warmth);
+            float energy = max(c.r, max(c.g, c.b));
+            c = .16 * c + energy * (paint * 1.07 + float3(.043) + .047 * energy);
+        }
+        float bright = dot(c, float3(.26, .63, .11));
+        c *= 1. + (u.camera.w - 1.) * (.26 + .56 * smoothstep(.035, 1.3, bright));
     }
     c *= u.camera.z * (1.04 - .42 * smoothstep(.42, 2.03, length(uv)));
     c = 1. - exp(-c);

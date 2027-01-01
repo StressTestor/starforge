@@ -23,11 +23,20 @@ struct StarforgeLabApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Recipe…") { studio.openRecipe() }.keyboardShortcut("o")
+                Button("Copy Recipe") { studio.copyRecipe() }.keyboardShortcut("c", modifiers: [.shift, .command])
+                    .disabled(studio.loading || studio.panel != nil)
+                Button("Paste Recipe") { studio.pasteRecipe() }.keyboardShortcut("v", modifiers: [.shift, .command])
+                    .disabled(studio.loading || studio.panel != nil)
                 Button("New Seed") { studio.roll() }.keyboardShortcut("r")
                 Button("Save Composition") { studio.saveComposition() }.keyboardShortcut("s")
                 Button("Set Comparison Reference") { studio.pause(); studio.setReference(studio.current); studio.message("Set as reference A") }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                 Divider()
+                Button("More Like This") { studio.moreVariations() }.keyboardShortcut("g")
+                    .disabled(studio.loading || studio.panel != nil)
+                Button("Browse Scenes and Variations…") { studio.show(.browser) }
+                    .keyboardShortcut("g", modifiers: [.shift, .command])
+                    .disabled(studio.loading || studio.panel != nil || studio.workspace == .library)
                 Button("Explore Seeds…") { studio.show(.search) }.keyboardShortcut("b")
                     .disabled(studio.progress != nil)
                 Button("Classic Render…") { studio.show(.classic) }.disabled(studio.progress != nil)
@@ -126,8 +135,9 @@ private struct RootView: View {
             }
             if (studio.focused || studio.workspace == .library) && (studio.progress != nil || studio.completed != nil) {
                 ExportStatus(studio: studio)
-                    .frame(width: 274).background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 14))
-                    .shadow(color: .black.opacity(0.45), radius: 22)
+                    .frame(width: 274).background(Color.panel.opacity(0.97), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline))
+                    .shadow(color: .black.opacity(0.4), radius: 12)
                     .padding(.trailing, 24).padding(.bottom, 22)
                     .frame(maxHeight: .infinity, alignment: .bottom)
             }
@@ -152,6 +162,7 @@ private struct RootView: View {
                     if let selection = studio.reviewing { PicksSheet(studio: studio, selection: selection) }
                 case .export: ExportSheet(studio: studio)
                 case .search, .classic: SearchSheet(studio: studio, classic: panel == .classic)
+                case .browser: SceneBrowser(studio: studio)
                 case .size: SizeSheet(studio: studio)
                 case .shortcuts: ShortcutsSheet()
                 }

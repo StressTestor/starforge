@@ -7,6 +7,7 @@ public struct StudioLibrary: Codable, Sendable {
     public var pins: [Composition] = []
     public var reference: Composition?
     public var destination: URL?
+    public var variationOptions: VariationOptions?
 
     public init() {}
 
@@ -44,20 +45,27 @@ public actor LibraryStore {
     public init(root: URL = LibraryStore.dataRoot) {
         self.root = root
         let folder = root.appending(path: "Canvas", directoryHint: .isDirectory)
-        session = folder.appendingPathComponent("studio-v1.json")
-        history = HistoryStore(indexURL: folder.appendingPathComponent("exports.json"))
+        session = folder.appendingPathComponent("studio-v2.json")
+        history = HistoryStore(indexURL: folder.appendingPathComponent("exports-v2.json"))
     }
 
     public func load() throws -> (StudioLibrary, [RenderRecord]) {
         writable = false
         let library: StudioLibrary
-        if FileManager.default.fileExists(atPath: session.path) {
-            library = try JSONDecoder().decode(StudioLibrary.self, from: Data(contentsOf: session))
+        // An older app cannot understand the new subjects. Import the old
+        // session once, then write only the new files so downgrades stay safe.
+        let folder = session.deletingLastPathComponent()
+        let source = FileManager.default.fileExists(atPath: session.path)
+            ? session : folder.appendingPathComponent("studio-v1.json")
+        if FileManager.default.fileExists(atPath: source.path) {
+            library = try JSONDecoder().decode(StudioLibrary.self, from: Data(contentsOf: source))
             guard library.isValid else { throw CocoaError(.fileReadCorruptFile) }
         } else {
             library = StudioLibrary()
         }
-        let records = try history.load()
+        let index = FileManager.default.fileExists(atPath: history.indexURL.path)
+            ? history : HistoryStore(indexURL: folder.appendingPathComponent("exports.json"))
+        let records = try index.load()
         writable = true
         return (library, records)
     }

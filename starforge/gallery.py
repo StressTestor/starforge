@@ -151,6 +151,12 @@ def rerun_command(m: dict, *, sweep: bool) -> str:
             if key != "look":
                 # argparse treats a bare negative exponent such as -1e-05 as an option.
                 args.append(f"--{key.replace('_', '-')}={value}")
+        for key, value in m.get("layers", {}).items():
+            flag = "--" + key.replace("_", "-")
+            if value is True:
+                args.append(flag)
+            elif value is not False and value is not None:
+                args.append(f"{flag}={value}")
     return shlex.join(args)
 
 

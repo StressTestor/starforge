@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from starforge import __version__
 from starforge.collection import CollectionEntry, build_collection
-from starforge.config import ArtDirection, RenderConfig
+from starforge.config import ArtDirection, CINEMA_SUBJECTS, RenderConfig, SceneLayers, SKIES
 from starforge.curation import get_curator
 from starforge.gallery import build_seed_gallery, fit_font, rerun_command, write_lab_page
 from starforge.genome import SUBJECT_NAMES
@@ -38,7 +38,7 @@ def _run(argv: list[str] | None) -> int:
     parser.add_argument("--fps", type=int, default=24)
     parser.add_argument("--seed", type=int, default=260613)
     parser.add_argument("--preset", choices=PRESET_NAMES, default="neon-collapse")
-    parser.add_argument("--subject", choices=SUBJECT_NAMES, default="black-hole")
+    parser.add_argument("--subject", choices=CINEMA_SUBJECTS, default="black-hole")
     parser.add_argument("--curator", choices=("heuristic", "studio"), default="heuristic")
     parser.add_argument("--supersample", type=int, default=1)
     parser.add_argument("--seed-gallery", type=int, default=0)
@@ -60,6 +60,13 @@ def _run(argv: list[str] | None) -> int:
                          help="Poster and MP4 only. Uses FFmpeg or the bundled Mac encoder.")
     parser.set_defaults(format="gif")
     parser.add_argument("--look", choices=("classic", "cinema"), default="classic")
+    parser.add_argument("--form", default="original", help="Cinema subject form, for example jets or steep.")
+    parser.add_argument("--sky", choices=SKIES, default="original")
+    parser.add_argument("--amount", type=float, default=0, help="Subject adjustment from -1 to 1.")
+    parser.add_argument("--meteors", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--reverse", action=argparse.BooleanOptionalAction, default=False)
+    for part in ("camera", "subject", "sky"):
+        parser.add_argument(f"--{part}-seed", type=int)
     for key in ART_FIELDS:
         parser.add_argument("--" + key.replace("_", "-"), type=float, default=getattr(ArtDirection(), key))
     args = parser.parse_args(argv)
@@ -75,8 +82,15 @@ def _run(argv: list[str] | None) -> int:
             raise ValueError("camera and lighting adjustments require --look cinema")
         if args.look == "cinema":
             args.clean = True
+        layers = SceneLayers(**{key: getattr(args, key) for key in asdict(SceneLayers())})
+        # A mixed search keeps shared atmosphere and motion. Every subject
+        # starts from its own compatible base geometry.
+        if args.cross_subject and args.look == "cinema":
+            layers.validate(args.subject)
+            layers = replace(layers, form="original")
         config = RenderConfig(width=args.width, height=args.height, frames=args.frames, seed=args.seed,
-                              preset=args.preset, subject=args.subject, supersample=args.supersample, art=art)
+                              preset=args.preset, subject=args.subject, supersample=args.supersample,
+                              art=art, layers=layers)
         max_fps = 60 if args.format in ("movie", "still") else 50
         if not 1 <= args.fps <= max_fps:
             raise ValueError(f"fps must be 1...{max_fps} for this format")
@@ -135,8 +149,9 @@ def generate(args, config: RenderConfig, output: Path) -> None:
         seed_gallery.image.save(output / "seed_gallery.png")
         assets.append("seed_gallery.png")
     if args.batch:
+        subjects = CINEMA_SUBJECTS if args.look == "cinema" else SUBJECT_NAMES
         collection = build_collection(config, batch_count=args.batch, top_k=top_k, curator=curator,
-                                      subjects=list(SUBJECT_NAMES) if args.cross_subject else None,
+                                      subjects=list(subjects) if args.cross_subject else None,
                                       studio=args.studio, progress=lambda n: candidate_progress(n + args.seed_gallery))
         collection.image.save(output / "collection_gallery.png")
         assets.append("collection_gallery.png")
@@ -218,6 +233,9 @@ def generate(args, config: RenderConfig, output: Path) -> None:
         "dependencies": {"numpy": np.__version__, "pillow": Image.__version__,
                          "ffmpeg": shutil.which("ffmpeg") or "not found"},
     }
+    if config.art.look == "cinema" and (config.layers != SceneLayers() or args.cross_subject
+                                        or selected.subject not in SUBJECT_NAMES):
+        manifest.update(recipe_version=2, layers=asdict(config.layers))
     if args.studio:
         manifest["studio"] = write_studio_page(output, collection.all_entries, collection.ranking, manifest)
     write_lab_page(output, manifest)

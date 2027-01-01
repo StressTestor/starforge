@@ -8,7 +8,7 @@ struct Inspector: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 19) {
+            VStack(alignment: .leading, spacing: 11) {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
                         Cap(subject.name)
@@ -22,16 +22,20 @@ struct Inspector: View {
                         }
                     }
                     Text(subject.title)
-                        .font(.system(size: 33, weight: .medium, design: .serif)).tracking(-1.05)
+                        .font(.system(size: 31, weight: .medium, design: .serif)).tracking(-1.05)
                         .lineLimit(1).minimumScaleFactor(0.85)
                 }
                 SeedField(studio: studio)
+                SubjectControls(studio: studio)
                 Hairline()
-                VStack(alignment: .leading, spacing: 14) {
+                SkyControls(studio: studio)
+                Hairline()
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Cap("Palette")
                         Spacer()
                         Text(studio.current.recipe.preset.name).font(.system(size: 12, weight: .medium))
+                        LayerLock(studio: studio, layer: .colors)
                     }
                     HStack(spacing: 0) {
                         ForEach(Preset.allCases, id: \.self) { palette in
@@ -52,7 +56,7 @@ struct Inspector: View {
                     }
                 }
                 Hairline()
-                VStack(alignment: .leading, spacing: 13) {
+                VStack(alignment: .leading, spacing: 9) {
                     Cap("Light")
                     control("Exposure", \.exposure, range: -2...2, neutral: 0,
                             value: String(format: "%+.2f EV", art.exposure))
@@ -60,7 +64,7 @@ struct Inspector: View {
                             value: "\(Int((art.glow * 100).rounded()))%")
                 }
                 Hairline()
-                VStack(alignment: .leading, spacing: 13) {
+                VStack(alignment: .leading, spacing: 9) {
                     HStack {
                         Cap("Camera")
                         Spacer()
@@ -68,6 +72,7 @@ struct Inspector: View {
                             studio.change { $0.recipe.art.panX = 0; $0.recipe.art.panY = 0 }
                         }.buttonStyle(ToolStyle(compact: true))
                             .disabled(art.panX == 0 && art.panY == 0)
+                        LayerLock(studio: studio, layer: .camera)
                     }
                     control("Zoom", \.zoom, range: 0.5...2.5, neutral: 1,
                             value: String(format: "%.2f×", art.zoom))
@@ -114,45 +119,62 @@ private struct SeedField: View {
     @FocusState private var focused: Bool
     private var seed: Int { studio.current.recipe.seed }
     private var valid: Bool {
-        guard let value = Int(text), (0...9_007_199_254_740_991).contains(value) else { return false }
+        guard let value = Int(text), SceneRecipe.seeds.contains(value) else { return false }
         return true
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                HStack(spacing: 10) {
+                HStack(spacing: 5) {
                     Text("Seed").font(.system(size: 12)).foregroundStyle(Color.ash)
                     TextField("Seed", text: $text)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13, design: .monospaced))
+                        .font(.system(size: text.count > 12 ? 11 : 13, design: .monospaced))
                         .focused($focused)
                         .onSubmit { commit() }
                         .onExitCommand { text = String(seed); focused = false }
                         .onChange(of: focused) { _, active in if !active { commit() } }
                         .onChange(of: seed, initial: true) { _, new in text = String(new) }
                         .accessibilityLabel("Composition seed")
-                    IconButton("doc.on.doc", "Copy seed") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(String(seed), forType: .string)
-                        studio.message("Seed copied")
-                    }
+                        .help("Set the seed for unlocked layers")
+                    Menu {
+                        Button("Copy full recipe") { studio.copyRecipe() }
+                        Button("Paste recipe") { studio.pasteRecipe() }
+                        Divider()
+                        Button("Copy seed") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(String(seed), forType: .string)
+                            studio.message("Seed copied")
+                        }
+                        Button("Use seed for all layers") {
+                            let value = seed
+                            studio.change { $0.recipe.reseed(value, keeping: []) }
+                        }.disabled(!hasOverrides)
+                    } label: {
+                        Image(systemName: "doc.on.doc").frame(width: 25, height: 26)
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("Recipe and seed").help("Copy or paste a full recipe, or copy just the seed")
                 }
-                .padding(.leading, 11).padding(.trailing, 4)
+                .padding(.leading, 8).padding(.trailing, 2)
                 .frame(height: 36).fieldBackground()
                 Button { studio.roll() } label: {
                     Image(systemName: "dice").font(.system(size: 17)).foregroundStyle(Color.ember)
                         .frame(width: 36, height: 36).fieldBackground()
                 }.buttonStyle(.plain)
-                    .accessibilityLabel("New seed").help("New composition with the same palette and camera (⌘R)")
+                    .accessibilityLabel("New seed").help("Roll unlocked seeds (⌘R)")
             }
             if !valid && focused {
                 Text("Use a whole number from 0 to 9007199254740991.").font(.caption).foregroundStyle(Color.ember)
             }
         }
     }
+    private var hasOverrides: Bool {
+        let details = studio.current.recipe.details
+        return details.cameraSeed != nil || details.subjectSeed != nil || details.skySeed != nil
+    }
     private func commit() {
         if valid, let number = Int(text), seed != number {
-            studio.change { $0.recipe.seed = number }
+            studio.roll(number)
         }
         text = String(seed)
         focused = false
