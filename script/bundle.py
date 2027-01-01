@@ -37,6 +37,13 @@ def build_launcher(resources):
     ], check=True)
 
 
+def seal_local_build(app):
+    # SwiftPM's linker signature covers the executable alone. Bind the final
+    # Info.plist and resources before moving the last good build out of the way.
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
+
+
 def stage(app, binary, temp):
     resources = app / "Contents/Resources"
     (resources / "bin").mkdir(parents=True)
@@ -68,10 +75,11 @@ def stage(app, binary, temp):
         "CFBundleExecutable": "StarforgeLab", "CFBundleIdentifier": "app.starforge.lab",
         "CFBundleName": "Starforge", "CFBundleDisplayName": "Starforge",
         "CFBundleIconFile": "Starforge.icns", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": version(), "CFBundleVersion": "710",
+        "CFBundleShortVersionString": version(), "CFBundleVersion": "720",
         "NSHighResolutionCapable": True, "LSMinimumSystemVersion": MIN_SYSTEM,
         "NSPrincipalClass": "NSApplication",
     }))
+    seal_local_build(app)
 
 
 def check_destination():
@@ -87,6 +95,13 @@ def check_destination():
         raise SystemExit("Could not check whether the Starforge build is in use.")
 
 
+def verified_frame(message):
+    if message in ("GPU frame complete (display asleep)", "GPU frame complete (window occluded)"):
+        return True
+    stamp = re.search(r" · presented ([0-9]+\.[0-9]+)$", message)
+    return message.startswith("First drawable callback at ") and stamp is not None and float(stamp[1]) > 0
+
+
 def verify(temp):
     env = dict(os.environ, STARFORGE_DATA_HOME=str(temp / "data"), STARFORGE_ENGINE_ROOT=str(ROOT),
                STARFORGE_FRAME_METRICS="1")
@@ -99,7 +114,7 @@ def verify(temp):
                 if not ready.select(timeout=15):
                     raise SystemExit("Starforge did not finish a drawable within 15 seconds.")
                 message = child.stdout.readline().decode(errors="replace").strip()
-                if not message.startswith("First drawable callback"):
+                if not verified_frame(message):
                     raise SystemExit(f"Starforge did not draw its opening canvas ({message or child.poll()})")
                 print(message)
         finally:

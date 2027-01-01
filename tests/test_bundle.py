@@ -1,4 +1,6 @@
 """Exercise the local builder using temporary files and no GUI or downloads."""
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -73,6 +75,19 @@ def test_bundle_and_wheel_share_the_release_version():
     assert bundle.version() == metadata["project"]["version"] == __version__
 
 
+def test_launch_requires_presentation_or_explicit_gpu_completion_while_offscreen():
+    prefix = "First drawable callback at 91463.999931 · 0.59 ms after submit · presented "
+    assert bundle.verified_frame(prefix + "91463.999700")
+    for invalid in ("0.000000", "-1.000000", "nan", "missing", ""):
+        assert not bundle.verified_frame(prefix + invalid)
+    assert not bundle.verified_frame("unexpected · presented 12.0")
+    assert not bundle.verified_frame("GPU frame failed")
+    assert not bundle.verified_frame("GPU frame complete")
+    assert bundle.verified_frame("GPU frame complete (display asleep)")
+    assert bundle.verified_frame("GPU frame complete (window occluded)")
+    assert not bundle.verified_frame("GPU frame complete (window hidden)")
+
+
 def test_launcher_uses_the_app_deployment_target(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(bundle.subprocess, "run", lambda args, check: calls.append(args))
@@ -80,3 +95,21 @@ def test_launcher_uses_the_app_deployment_target(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert f"-mmacosx-version-min={bundle.MIN_SYSTEM}" in calls[0]
     assert calls[0][-1] == tmp_path / "bin/python3"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS app bundle and code signing")
+def test_staging_seals_the_local_app_and_its_resources(tmp_path, monkeypatch):
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    # Use a fresh Mach-O so this also runs before the first Swift build in CI.
+    subprocess.run(["xcrun", "clang", "-x", "c", "-", "-o", binary / "StarforgeLab"],
+                   input=b"int main(void) { return 0; }", check=True)
+    for name in ("StarforgeMovie", "libStarforgeMetal.dylib"):
+        (binary / name).write_bytes(b"fixture")
+    monkeypatch.setattr(bundle, "PAYLOAD", tmp_path / "no-runtime")
+    app = tmp_path / "Local build.app"
+    bundle.stage(app, binary, tmp_path)
+    verify = ["/usr/bin/codesign", "--verify", "--deep", "--strict", app]
+    subprocess.run(verify, check=True)
+    (app / bundle.MARKER).write_text("changed after signing")
+    assert subprocess.run(verify, capture_output=True).returncode != 0
