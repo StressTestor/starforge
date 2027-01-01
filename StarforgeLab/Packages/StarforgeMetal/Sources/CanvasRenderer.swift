@@ -1,6 +1,12 @@
 import CoreGraphics
 import Foundation
+#if compiler(<6.2)
+// Xcode 16's SDK lacks Sendable on immutable MTLRenderPipelineState.
+// The lock below protects the table while the compiler callbacks fill it.
+@preconcurrency import Metal
+#else
 import Metal
+#endif
 import QuartzCore
 import StarforgeCore
 import os
